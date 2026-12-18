@@ -270,7 +270,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
 #[link(name = "runtimeobject")]
 extern "system" {
     fn RoInitialize(init: u32) -> i32;
@@ -511,6 +510,17 @@ struct Task {
     clip: u32,
     remaining: VecDeque<u16>,
     wait_keys: u64,
+    /// Click in progress: target point and whether the button is already down.
+    /// Clicks advance one stage per timer tick instead of sleeping in the window thread.
+    press: Option<(POINT, bool)>,
+}
+impl Drop for Task {
+    fn drop(&mut self) {
+        // A task stopped mid-click must not leave the left button held down.
+        if matches!(self.press, Some((_, true))) {
+            unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) }
+        }
+    }
 }
 impl Task {
     unsafe fn new(
@@ -539,6 +549,7 @@ impl Task {
             clip: 0,
             remaining: VecDeque::new(),
             wait_keys: now + 1100,
+            press: None,
         }
     }
     unsafe fn run(
@@ -561,7 +572,26 @@ impl Task {
             }
             return Err("Нажата клавиша-модификатор".into());
         }
-        if self.reply && t.test(reader) != Signal::Match {
+        if let Some((pt, down)) = self.press {
+            if !down {
+                if GetAncestor(WindowFromPoint(pos()), GA_ROOT) != t.window
+                    || pos().x.abs_diff(pt.x) > 3
+                    || pos().y.abs_diff(pt.y) > 3
+                {
+                    self.press = None;
+                    return Err("Курсор сместился".into());
+                }
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                self.press = Some((pt, true));
+                self.due = now + p.timing.hold_ms.min(180);
+            } else {
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                self.press = None;
+                self.due = now + p.timing.after_click_ms.min(2000);
+            }
+            return Ok(false);
+        }
+        if self.reply && !self.remaining.is_empty() && t.test(reader) != Signal::Match {
             return Err("Репорт не подтверждён".into());
         }
         if !self.remaining.is_empty() {
@@ -576,8 +606,14 @@ impl Task {
             return Ok(false);
         }
         let Some(op) = self.ops.pop_front() else {
+            // Nothing left to do: the report may already be closed by the last action.
             return Ok(true);
         };
+        // Only steps that touch the report need it on screen. A pause after
+        // "Закрыть обращение" must not fail because the report is gone.
+        if self.reply && !matches!(op, Op::Wait(_)) && t.test(reader) != Signal::Match {
+            return Err("Репорт не подтверждён".into());
+        }
         match op {
             Op::Click(ref k) | Op::Move(ref k) => {
                 let pt = locate(t, p, k)?;
@@ -588,21 +624,8 @@ impl Task {
                     return Err("Курсор недоступен".into());
                 }
                 if matches!(op, Op::Click(_)) {
-                    std::thread::sleep(Duration::from_millis(p.timing.pre_click_ms.min(250)));
-                    if !t.active()
-                        || GetAncestor(WindowFromPoint(pos()), GA_ROOT) != t.window
-                        || pos().x.abs_diff(pt.x) > 3
-                        || pos().y.abs_diff(pt.y) > 3
-                    {
-                        return Err("Курсор сместился".into());
-                    }
-                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                    std::thread::sleep(Duration::from_millis(p.timing.hold_ms.min(180)));
-                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-                    self.due = now
-                        + p.timing.pre_click_ms.min(250)
-                        + p.timing.hold_ms.min(180)
-                        + p.timing.after_click_ms.min(2000)
+                    self.press = Some((pt, false));
+                    self.due = now + p.timing.pre_click_ms.min(250);
                 }
             }
             Op::Wait(ms) => self.due = now + ms.min(60000),
@@ -677,7 +700,10 @@ impl Task {
                 }
             }
         }
-        Ok(self.ops.is_empty() && self.remaining.is_empty() && self.due <= now)
+        Ok(self.ops.is_empty()
+            && self.remaining.is_empty()
+            && self.press.is_none()
+            && self.due <= now)
     }
 }
 const PANEL_W: i32 = 510;

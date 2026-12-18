@@ -26,6 +26,24 @@ pub const PAGES: [&str; 15] = [
     "Журнал",
     "Профили",
 ];
+/// Hash of the serialized state, streamed straight into the hasher: detects edits made on
+/// any page without allocating a JSON copy of profiles, notes and the log on every input.
+fn fingerprint(d: &Data) -> Option<u64> {
+    use std::hash::Hasher;
+    struct H(std::collections::hash_map::DefaultHasher);
+    impl std::io::Write for H {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.write(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut h = H(Default::default());
+    serde_json::to_writer(&mut h, d).ok()?;
+    Some(h.0.finish())
+}
 pub struct Desk {
     already_open: bool,
     numbers: bool,
@@ -378,7 +396,7 @@ impl Desk {
         v.panel_fill = Col::from_rgb(17, 23, 35);
         v.window_fill = Col::from_rgb(23, 31, 45);
         v.selection.bg_fill = ac;
-        v.selection.stroke = e::Stroke::new(1., Col::from_rgb(8, 22, 32));
+        v.selection.stroke = e::Stroke::new(1.0_f32, Col::from_rgb(8, 22, 32));
         v.hyperlink_color = ac;
         v.widgets.inactive.bg_fill = Col::from_rgb(42, 53, 73);
         v.widgets.inactive.weak_bg_fill = Col::from_rgb(38, 51, 70);
@@ -409,7 +427,7 @@ impl Desk {
                 .any(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)))
                 || i.pointer.any_down()
         }) {
-            serde_json::to_vec(&self.d).ok()
+            fingerprint(&self.d)
         } else {
             None
         };
@@ -525,7 +543,7 @@ impl Desk {
                 });
             });
         self.modals(ctx);
-        if prev.is_some_and(|p| serde_json::to_vec(&self.d).ok() != Some(p)) {
+        if prev.is_some_and(|p| fingerprint(&self.d) != Some(p)) {
             self.mark()
         }
         if changed && self.dirty && self.changed.elapsed() > Duration::from_millis(1100) {
@@ -606,6 +624,12 @@ impl Desk {
                 &mut self.d.settings.auto_click,
                 "Ставить курсор в поле ответа по координатам",
             );
+            if self.d.settings.send && !self.d.settings.auto_click {
+                ui.colored_label(
+                    Col::YELLOW,
+                    "Без клика в поле проверка вставки выключена: Enter уйдёт без проверки, что текст попал в поле ответа.",
+                );
+            }
             ui.small("До включения отправки проверь координаты и шаблоны. Явные клики и шаги макроса выполняются независимо от Enter.");
         });
         ui.columns(4, |c| {
@@ -806,9 +830,10 @@ impl Desk {
                             for t in ["jail", "mute", "rmute", "kick", "warn"] {
                                 if ui.button(t).clicked() {
                                     let z = Profile::standard();
-                                    let tmp = z.get(&format!("p_{t}")).unwrap();
-                                    b.text = tmp.text.clone();
-                                    b.params = tmp.params.clone();
+                                    if let Some(tmp) = z.get(&format!("p_{t}")) {
+                                        b.text = tmp.text.clone();
+                                        b.params = tmp.params.clone();
+                                    }
                                 }
                             }
                         });
@@ -1113,6 +1138,12 @@ impl Desk {
                 "Отправлять Enter • после перезапуска выключено",
             );
             ui.checkbox(&mut s.auto_click, "Кликать в поле ответа");
+            if s.send && !s.auto_click {
+                ui.colored_label(
+                    Col::YELLOW,
+                    "Без клика в поле проверка вставки выключена: Enter уйдёт без проверки, что текст попал в поле ответа.",
+                );
+            }
             ui.checkbox(&mut s.confirm, "Запрашивать подтверждение команд");
             text(ui, "Клавиша чата", &mut s.chat_key);
             ui.add(e::Slider::new(&mut s.chat_ms, 50..=1200).text("Открытие чата, мс"));
@@ -1469,7 +1500,7 @@ impl Desk {
                     ));
                 }
                 self.notice = match std::fs::write(self.dir.join("stats.csv"), t) {
-                    Ok(_) => "NovaData/stats.csv".into(),
+                    Ok(_) => self.dir.join("stats.csv").display().to_string(),
                     Err(e) => e.to_string(),
                 };
             }
@@ -1574,7 +1605,7 @@ impl Desk {
                 )))
             }
             if ui.button("Экспорт .nbp").clicked() {
-                self.notice = storage::export(self.d.p()).unwrap_or_else(|x| x)
+                self.notice = storage::export(&self.dir, self.d.p()).unwrap_or_else(|x| x)
             }
             if ui.button("Резервная копия").clicked() {
                 self.notice = storage::backup(&self.dir, &self.d)

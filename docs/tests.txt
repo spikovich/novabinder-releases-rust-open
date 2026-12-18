@@ -1,33 +1,38 @@
-﻿running 30 tests
+﻿running 35 tests
 test action_doesnt_close ... ok
 test background ... ok
 test bad_data ... ok
-test catalog ... ok
+test automatic_reply_checks ... ok
 test all_commands ... ok
-test existing_chat ... ok
-test extension_pack ... ok
-test extras ... ok
+test catalog ... ok
+test coords ... ok
 test chain ... ok
 test fields ... ok
-test coords ... ok
+test extension_pack ... ok
+test existing_chat ... ok
 test id_extraction ... ok
-test archive ... ok
-test nb1 ... ok
-test keys ... ok
-test loss ... ok
 test followup ... ok
-test automatic_reply_checks ... ok
-test no_unknown_steps ... ok
+test export_goes_to_data_dir ... ok
+test loss ... ok
+test keys ... ok
 test offscreen_rules ... ok
+test no_unknown_steps ... ok
+test pack_rejects_bad_nested_kind_and_depth ... ok
+test extras ... ok
 test patches ... ok
 test pixel_diff ... ok
+test pack_defuses_nested_after ... ok
 test queue_check ... ok
-test timer ... ok
-test removal ... ok
-test unicode ... ok
 test overflow ... ok
+test removal ... ok
+test reply_without_auto_click_still_needs_report ... ok
+test archive ... ok
+test nb1 ... ok
+test timer ... ok
+test standard_groups_follow_replies ... ok
+test unicode ... ok
 test profile_roundtrip ... ok
 test recovery ... ok
 test pages ... ok
 
-test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

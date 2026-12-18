@@ -10,12 +10,32 @@ type Res<T> = Result<T, String>;
 pub fn err(e: impl ToString) -> String {
     e.to_string()
 }
+/// Data folder. Portable by default: NovaData next to the EXE. When that folder cannot be
+/// written (for example under Program Files) the per-user folder is used instead:
+/// %LOCALAPPDATA%\NovaRust\NovaData on Windows.
 pub fn home() -> PathBuf {
-    std::env::current_exe()
+    let portable = std::env::current_exe()
         .unwrap_or_default()
         .parent()
         .unwrap_or(Path::new("."))
-        .join("NovaData")
+        .join("NovaData");
+    if writable(&portable) {
+        return portable;
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|base| base.join("NovaRust").join("NovaData"))
+        .unwrap_or(portable)
+}
+pub fn writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    let ok = fs::write(&probe, b"").is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
 }
 fn limit(r: impl Read) -> Res<Vec<u8>> {
     let mut b = Vec::new();
@@ -61,9 +81,9 @@ fn parse_json(b: &[u8]) -> Res<Profile> {
 fn stamp() -> String {
     chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string()
 }
-pub fn export(p: &Profile) -> Res<String> {
-    let file = home().join(format!("profile-{}.nbp", stamp()));
-    fs::create_dir_all(home()).map_err(err)?;
+pub fn export(dir: &Path, p: &Profile) -> Res<String> {
+    let file = dir.join(format!("profile-{}.nbp", stamp()));
+    fs::create_dir_all(dir).map_err(err)?;
     fs::write(&file, json(p)?).map_err(err)?;
     Ok(file.display().to_string())
 }

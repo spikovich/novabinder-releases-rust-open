@@ -23,17 +23,30 @@ pub fn pack(bytes: &[u8]) -> Result<Profile, String> {
     };
     tmp.clean()?;
     for b in &mut tmp.buttons {
-        if !matches!(
-            b.kind.as_str(),
-            "reply" | "chat" | "command" | "punish" | "steps" | "click"
-        ) || b.title.trim().is_empty()
-        {
-            return Err("Проверь вид и название кнопки".into());
-        }
-        b.hotkey.clear();
-        b.send = false;
+        defuse(b, 0)?;
     }
     Ok(tmp)
+}
+/// Checks a button and every nested `after` button, and clears what could fire on its own:
+/// hotkeys and automatic sending. Nested buttons run when the parent is a click or steps,
+/// so they must be cleaned too.
+fn defuse(b: &mut Button, depth: usize) -> Result<(), String> {
+    if depth > 3 {
+        return Err("Слишком глубокая вложенность действий".into());
+    }
+    if !matches!(
+        b.kind.as_str(),
+        "reply" | "chat" | "command" | "punish" | "steps" | "click"
+    ) || (depth == 0 && b.title.trim().is_empty())
+    {
+        return Err("Проверь вид и название кнопки".into());
+    }
+    b.hotkey.clear();
+    b.send = false;
+    for x in &mut b.after {
+        defuse(x, depth + 1)?;
+    }
+    Ok(())
 }
 pub fn merge(p: &mut Profile, pack: Profile) -> Result<usize, String> {
     let n = pack.buttons.len();

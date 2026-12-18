@@ -11,7 +11,9 @@ cargo test --locked --release
 cargo build --locked --release
 ```
 
-Запускаемый файл будет в target/release/nova-rust.exe. Для GNU-сборки положи рядом WebView2Loader.dll x64 (есть в архиве релиза). Версия из архива собрана на Linux с целью x86_64-pc-windows-gnu, Rust 1.85.1 и MinGW-w64. Для повторной кросс-компиляции
+Запускаемый файл будет в target/release/nova-rust.exe. Релизы собирает GitHub Actions на Windows с MSVC, Rust 1.85.1 (см. `.github/workflows/release.yml`). Загрузчик WebView2 при такой сборке встраивается в EXE, отдельная DLL не нужна. Каждый push проверяет `.github/workflows/ci.yml`: clippy и тесты на Windows и Linux.
+
+Кросс-компиляция с Linux через MinGW тоже работает, но такой сборке нужен WebView2Loader.dll x64 рядом с EXE. Его можно взять из NuGet-пакета Microsoft.Web.WebView2. Команды для кросс-компиляции:
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
@@ -40,4 +42,4 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 
 Для нового действия с собственной логикой добавь вариант Op, генерацию в engine.rs и обработку в Task::run в native.rs, затем редактор в desk.rs и тесты. Не передавай в очередь план для другой активной игры. Для внешней интеграции используй отдельный тип сообщения в bridge.rs и обрабатывай результаты в потоке интерфейса. Не сохраняй секреты в открытых JSON.
 
-Список ограничений находится в [STATUS.md](STATUS.md). Не публикуй папку NovaData с данными пользователя.
+Список ограничений находится в [STATUS.md](STATUS.md). Данные лежат в NovaData рядом с EXE, а если туда писать нельзя, то в %LOCALAPPDATA%\NovaRust\NovaData (см. `storage::home`). Не публикуй эту папку, в ней данные пользователя.

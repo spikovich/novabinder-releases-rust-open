@@ -318,3 +318,72 @@ fn existing_chat() {
     let b = planned(b, &p, &s, "", false).unwrap();
     assert_eq!(b[0], Op::Key("T".into()));
 }
+#[test]
+fn pack_defuses_nested_after() {
+    // A click with a nested reply that would press Enter on its own: the reply must lose
+    // send and hotkey on import, so the planned chain has no Enter.
+    let pack = r#"{"format":"nova-rust-pack-1","name":"t","buttons":[
+        {"id":"x_click","title":"Клик","kind":"click","point":"reply_field","hotkey":"F2",
+         "after":[{"id":"x_inner","title":"","kind":"reply","text":"привет","send":true,"hotkey":"F3",
+                   "after":[{"id":"x_deep","kind":"reply","text":"ещё","send":true}]}]}]}"#;
+    let q = nova_rust::extensions::pack(pack.as_bytes()).unwrap();
+    let top = &q.buttons[0];
+    assert!(top.hotkey.is_empty() && !top.send);
+    let inner = &top.after[0];
+    assert!(inner.hotkey.is_empty() && !inner.send);
+    assert!(!inner.after[0].send);
+    let mut p = Profile::standard();
+    nova_rust::extensions::merge(&mut p, q).unwrap();
+    let s = Settings {
+        send: true,
+        auto_click: true,
+        ..Default::default()
+    };
+    let a = plan(p.get("x_click").unwrap(), &p, &s, "").unwrap();
+    assert!(!a.contains(&Op::Enter));
+}
+#[test]
+fn pack_rejects_bad_nested_kind_and_depth() {
+    let bad = br#"{"format":"nova-rust-pack-1","name":"t","buttons":[
+        {"id":"y","title":"Y","kind":"click","after":[{"kind":"shell","text":"x"}]}]}"#;
+    assert!(nova_rust::extensions::pack(bad).is_err());
+    let deep = br#"{"format":"nova-rust-pack-1","name":"t","buttons":[{"id":"z","title":"Z","kind":"click",
+        "after":[{"kind":"click","after":[{"kind":"click","after":[{"kind":"click","after":[{"kind":"click"}]}]}]}]}]}"#;
+    assert!(nova_rust::extensions::pack(deep).is_err());
+}
+#[test]
+fn standard_groups_follow_replies() {
+    let p = Profile::standard();
+    let replies: Vec<String> = p
+        .buttons
+        .iter()
+        .filter(|b| b.kind == "reply")
+        .map(|b| b.id.clone())
+        .collect();
+    let grouped: Vec<String> = p.quick.groups.iter().flat_map(|g| g.buttons.clone()).collect();
+    assert_eq!(grouped, replies);
+    assert!(p.quick.groups.iter().all(|g| !g.buttons.is_empty()));
+    assert_eq!(p.quick.current, p.quick.groups[0].id);
+    assert!(p.ring.buttons.iter().all(|id| p.get(id).is_some()));
+}
+#[test]
+fn export_goes_to_data_dir() {
+    let dir = root();
+    let f = export(&dir, &Profile::standard()).unwrap();
+    assert!(std::path::Path::new(&f).starts_with(&dir));
+    assert!(writable(&dir));
+    fs::remove_dir_all(&dir).unwrap();
+}
+#[test]
+fn reply_without_auto_click_still_needs_report() {
+    // Check stays in the plan without auto_click: the runner uses it to demand a
+    // confirmed report, even though there is no baseline to compare.
+    let p = Profile::standard();
+    let s = Settings {
+        send: true,
+        auto_click: false,
+        ..Default::default()
+    };
+    let a = plan(&p.buttons[0], &p, &s, "").unwrap();
+    assert!(a.contains(&Op::Check) && !a.contains(&Op::Before));
+}

@@ -151,18 +151,27 @@ impl Profile {
                 _ => {}
             }
         }
-        for (title, range) in [
-            ("Начало", 0..6),
-            ("Проверка", 6..12),
-            ("Завершение", 12..18),
-        ] {
-            p.quick.groups.push(Group {
-                title: title.into(),
-                buttons: p.buttons[range].iter().map(|b| b.id.clone()).collect(),
-                ..Default::default()
-            })
+        // Quick groups take the catalog's replies in order, six per group; anything past
+        // the third group goes to "Завершение". Works with any number of replies.
+        let replies: Vec<String> = p
+            .buttons
+            .iter()
+            .filter(|b| b.kind == "reply")
+            .map(|b| b.id.clone())
+            .collect();
+        let titles = ["Начало", "Проверка", "Завершение"];
+        for (i, title) in titles.iter().enumerate() {
+            let end = if i + 1 == titles.len() { replies.len() } else { (i + 1) * 6 };
+            let ids = replies.get(i * 6..end.min(replies.len())).unwrap_or_default();
+            if !ids.is_empty() {
+                p.quick.groups.push(Group {
+                    title: (*title).into(),
+                    buttons: ids.to_vec(),
+                    ..Default::default()
+                })
+            }
         }
-        p.quick.current = p.quick.groups[0].id.clone();
+        p.quick.current = p.quick.groups.first().map(|g| g.id.clone()).unwrap_or_default();
         p.ring.buttons = [
             "r_taken",
             "r_clarify",
@@ -173,8 +182,10 @@ impl Profile {
             "r_close",
             "act_close",
         ]
+        .into_iter()
+        .filter(|id| p.get(id).is_some())
         .map(String::from)
-        .to_vec();
+        .collect();
         p
     }
     pub fn get(&self, id: &str) -> Option<&Button> {

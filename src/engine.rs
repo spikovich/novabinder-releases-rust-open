@@ -152,11 +152,11 @@ pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, 
                 a.push(Op::Text(txt, p.behavior.paste_method == "typing"));
                 a.push(Op::Wait(p.timing.after_paste_ms.min(3000)));
                 if send {
-                    a.extend([
-                        Op::Check,
-                        Op::Wait(p.timing.before_send_ms.min(2000)),
-                        Op::Enter,
-                    ]);
+                    // Without auto_click there is no baseline (no Op::Before), so Check
+                    // passes without comparing; the settings page warns about it. Check stays
+                    // in the plan: native::Task uses it to require a confirmed report.
+                    a.push(Op::Check);
+                    a.extend([Op::Wait(p.timing.before_send_ms.min(2000)), Op::Enter]);
                     if s.auto_click {
                         a.extend([Op::Wait(100), Op::Sent]);
                     }
