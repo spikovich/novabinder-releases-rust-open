@@ -13,8 +13,14 @@
 > | Как начать (для пользователя) | [`docs/START.txt`](docs/START.txt) |
 > | Сборка и расширение | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 > | Состояние переноса и ограничения | [`docs/STATUS.md`](docs/STATUS.md) |
-> | Скриншоты (программный рендер) | [`docs/screens/nova-rust/`](docs/screens/nova-rust) |
+> | Скриншоты всех 15 разделов | [`docs/SCREENS.md`](docs/SCREENS.md) |
 > | Сторонние лицензии | [`docs/ThirdParty.txt`](docs/ThirdParty.txt) |
+>
+> | Главная | Команды | Координаты |
+> |---|---|---|
+> | [![Главная](docs/screens/nova-rust/01-home.png)](docs/SCREENS.md) | [![Команды](docs/screens/nova-rust/04-commands.png)](docs/SCREENS.md) | [![Координаты](docs/screens/nova-rust/07-coords.png)](docs/SCREENS.md) |
+>
+> Остальные разделы смотри в [галерее](docs/SCREENS.md).
 >
 > Быстрая сборка: `cargo test --locked --release && cargo build --locked --release`.
 > Готовый `NovaRust.exe` в git не хранится: его собирает GitHub Actions и выкладывает в [релизы](../../releases). Новый релиз: `git tag rust-v<версия из Cargo.toml> && git push origin --tags`.
