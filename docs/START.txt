@@ -1,4 +1,4 @@
-﻿NOVA RUST   /   0.5.0    •    Windows x64
+﻿NOVA RUST   /   0.5.1    •    Windows x64
 Независимая экспериментальная сборка по Nova Binder 0.5.19
 
 КАК НАЧАТЬ
