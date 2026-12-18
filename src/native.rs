@@ -517,12 +517,17 @@ struct Task {
 impl Drop for Task {
     fn drop(&mut self) {
         // A task stopped mid-click must not leave the left button held down.
-        if matches!(self.press, Some((_, true))) {
-            unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) }
-        }
+        self.release()
     }
 }
 impl Task {
+    /// Lets go of a held left button. Call it before moving the cursor back, so a stopped
+    /// click does not turn into a drag.
+    fn release(&mut self) {
+        if matches!(self.press.take(), Some((_, true))) {
+            unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) }
+        }
+    }
     unsafe fn new(
         ops: Vec<Op>,
         title: String,
@@ -886,7 +891,8 @@ impl Panel {
         }
     }
     unsafe fn stop(&mut self) {
-        if let Some(t) = self.task.take() {
+        if let Some(mut t) = self.task.take() {
+            t.release();
             if self.p.behavior.return_cursor && self.target.is_some_and(|t| t.active()) {
                 SetCursorPos(t.start.x, t.start.y);
             }
@@ -1141,7 +1147,8 @@ impl Panel {
         if matches!(result, Ok(false)) {
             return;
         }
-        let x = self.task.take().unwrap();
+        let mut x = self.task.take().unwrap();
+        x.release();
         if self.p.behavior.return_cursor && t.active() {
             SetCursorPos(x.start.x, x.start.y);
         }
@@ -1150,7 +1157,7 @@ impl Panel {
             Ok(_) => format!("Готово  •  {}", x.title),
             Err(e) => format!("{}  •  {e}", x.title),
         };
-        if let Some(text) = x.queued {
+        if let Some(text) = x.queued.take() {
             if ok {
                 self.items.pop_front();
                 emit(&self.bus, Event::Sent(text));
