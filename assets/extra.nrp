@@ -1,0 +1,9 @@
+{
+  "format":"nova-rust-pack-1",
+  "name":"Разбор обращения",
+  "buttons":[
+   {"id":"extra_where_time","title":"Место и время","kind":"reply","text":"Уточните место и примерное время происшествия. Это поможет проверить ситуацию.","abbr":"место"},
+   {"id":"extra_online","title":"Игрок на сервере?","kind":"reply","text":"Игрок, о котором вы сообщили, ещё на сервере?","abbr":"онлайн"},
+   {"id":"extra_ans","title":"Ответ по ID","kind":"command","text":"/ans","params":[{"key":"p0","label":"ID игрока","kind":"id","ask":true},{"key":"p1","label":"Текст ответа","kind":"text","ask":true}]}
+  ]
+}

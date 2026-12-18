@@ -1,0 +1,1511 @@
+[
+ {
+  "id": "r_taken",
+  "kind": "reply",
+  "title": "Взялся за репорт",
+  "text": "Здравствуйте, взялся за Ваше обращение. Постараюсь сейчас Вам помочь!"
+ },
+ {
+  "id": "r_clarify",
+  "kind": "reply",
+  "title": "Уточните вопрос",
+  "text": "Опишите, пожалуйста, подробнее, что у Вас произошло."
+ },
+ {
+  "id": "r_wait",
+  "kind": "reply",
+  "title": "Одну минуту",
+  "text": "Одну минуту, сейчас всё проверю."
+ },
+ {
+  "id": "r_id",
+  "kind": "reply",
+  "title": "Нужен ID",
+  "text": "Напишите, пожалуйста, ID игрока, о котором идёт речь."
+ },
+ {
+  "id": "r_near",
+  "kind": "reply",
+  "title": "Я рядом",
+  "text": "Я рядом с Вами. Что случилось?"
+ },
+ {
+  "id": "r_tp_done",
+  "kind": "reply",
+  "title": "Телепортировал",
+  "text": "Телепортировал Вас. Если вопрос остался, напишите."
+ },
+ {
+  "id": "r_fixed",
+  "kind": "reply",
+  "title": "Проблема решена",
+  "text": "Проблема решена. Если появятся вопросы, обращайтесь снова."
+ },
+ {
+  "id": "r_bug",
+  "kind": "reply",
+  "title": "Баг передан",
+  "text": "Передал информацию разработчикам, спасибо, что сообщили."
+ },
+ {
+  "id": "r_forum",
+  "kind": "reply",
+  "title": "Обратитесь на форум",
+  "text": "С этим вопросом нужно обратиться на форум проекта, в нужный раздел."
+ },
+ {
+  "id": "r_pass",
+  "kind": "reply",
+  "title": "Передаю выше",
+  "text": "Передаю Ваше обращение старшей администрации. Ожидайте ответа."
+ },
+ {
+  "id": "r_checking",
+  "kind": "reply",
+  "title": "Проверю игрока",
+  "text": "Принял Вашу жалобу, проверю игрока. Ожидайте."
+ },
+ {
+  "id": "r_proof",
+  "kind": "reply",
+  "title": "Нужны доказательства",
+  "text": "Для рассмотрения нужны доказательства: видео или скриншоты. Подайте жалобу на форуме."
+ },
+ {
+  "id": "r_punished",
+  "kind": "reply",
+  "title": "Игрок наказан",
+  "text": "Нарушитель наказан. Спасибо за обращение!"
+ },
+ {
+  "id": "r_nothing",
+  "kind": "reply",
+  "title": "Нарушений нет",
+  "text": "Нарушений со стороны игрока я не обнаружил."
+ },
+ {
+  "id": "r_gg",
+  "kind": "reply",
+  "title": "Приятной игры",
+  "text": "Приятной игры на Nova RP!"
+ },
+ {
+  "id": "r_close",
+  "kind": "reply",
+  "title": "Закрываю",
+  "text": "Если вопросов больше нет, закрываю обращение. Приятной игры!"
+ },
+ {
+  "id": "r_noanswer",
+  "kind": "reply",
+  "title": "Нет ответа",
+  "text": "Вы не отвечаете, поэтому закрываю обращение. Если вопрос актуален, напишите снова."
+ },
+ {
+  "id": "r_other",
+  "kind": "reply",
+  "title": "Не по адресу",
+  "text": "Этот вопрос не относится к работе администрации, закрываю обращение."
+ },
+ {
+  "id": "c_s",
+  "title": "/s",
+  "kind": "command",
+  "text": "/s",
+  "hint": "Чат помощников",
+  "group": "1 уровень",
+  "params": [
+   {
+    "label": "Сообщение",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_ans",
+  "title": "/ans",
+  "kind": "command",
+  "text": "/ans",
+  "hint": "Ответить на запрос игрока",
+  "group": "1 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Сообщение",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_admin",
+  "title": "/admin",
+  "kind": "command",
+  "text": "/admin",
+  "hint": "Включить режим админа",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_id",
+  "title": "/id",
+  "kind": "command",
+  "text": "/id",
+  "hint": "Узнать номер аккаунта игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID или имя игрока",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_admins",
+  "title": "/admins",
+  "kind": "command",
+  "text": "/admins",
+  "hint": "Список администрации онлайн",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_media",
+  "title": "/media",
+  "kind": "command",
+  "text": "/media",
+  "hint": "Список media онлайн",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_re",
+  "title": "/re",
+  "kind": "command",
+  "text": "/re",
+  "hint": "Включить наблюдение: 1 свободный, 2 следящий",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Режим (1 или 2)",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_reoff",
+  "title": "/reoff",
+  "kind": "command",
+  "text": "/reoff",
+  "hint": "Выключить наблюдение",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_job",
+  "title": "/job",
+  "kind": "command",
+  "text": "/job",
+  "hint": "Выбрать работу по её ID",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID работы",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_mute",
+  "title": "/mute",
+  "kind": "command",
+  "text": "/mute",
+  "hint": "Заглушить игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Минуты",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "c_unmute",
+  "title": "/unmute",
+  "kind": "command",
+  "text": "/unmute",
+  "hint": "Убрать заглушку с игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_rmute",
+  "title": "/rmute",
+  "kind": "command",
+  "text": "/rmute",
+  "hint": "Заглушить репорт игроку",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Минуты",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "c_unrmute",
+  "title": "/unrmute",
+  "kind": "command",
+  "text": "/unrmute",
+  "hint": "Убрать заглушку с репорта игроку",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_kick",
+  "title": "/kick",
+  "kind": "command",
+  "text": "/kick",
+  "hint": "Отключить игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_jail",
+  "title": "/jail",
+  "kind": "command",
+  "text": "/jail",
+  "hint": "Посадить в деморган",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Минуты",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Забрать оружие (1/0)",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p3"
+   }
+  ]
+ },
+ {
+  "id": "c_unjail",
+  "title": "/unjail",
+  "kind": "command",
+  "text": "/unjail",
+  "hint": "Выпустить из деморгана",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_hp",
+  "title": "/hp",
+  "kind": "command",
+  "text": "/hp",
+  "hint": "Установить здоровье",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Здоровье",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_armor",
+  "title": "/armor",
+  "kind": "command",
+  "text": "/armor",
+  "hint": "Установить броню",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Броня",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_goto",
+  "title": "/goto",
+  "kind": "command",
+  "text": "/goto",
+  "hint": "Телепортироваться к игроку",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_rgoto",
+  "title": "/rgoto",
+  "kind": "command",
+  "text": "/rgoto",
+  "hint": "Телепортироваться к случайному игроку",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_slap",
+  "title": "/slap",
+  "kind": "command",
+  "text": "/slap",
+  "hint": "Подкинуть игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_getstat",
+  "title": "/getstat",
+  "kind": "command",
+  "text": "/getstat",
+  "hint": "Узнать статистику игрока по номеру аккаунта",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номер аккаунта",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_heal",
+  "title": "/heal",
+  "kind": "command",
+  "text": "/heal",
+  "hint": "Вылечить игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_healall",
+  "title": "/healall",
+  "kind": "command",
+  "text": "/healall",
+  "hint": "Вылечить игроков в радиусе",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_clearspikes",
+  "title": "/clearspikes",
+  "kind": "command",
+  "text": "/clearspikes",
+  "hint": "Убрать шипы",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_clearcamping",
+  "title": "/clearcamping",
+  "kind": "command",
+  "text": "/clearcamping",
+  "hint": "Убрать объекты кемпинга",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_ac_notif",
+  "title": "/ac_notif",
+  "kind": "command",
+  "text": "/ac_notif",
+  "hint": "Включить или выключить уведомления от античита",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_leaders",
+  "title": "/leaders",
+  "kind": "command",
+  "text": "/leaders",
+  "hint": "Список лидеров",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_fixcar",
+  "title": "/fixcar",
+  "kind": "command",
+  "text": "/fixcar",
+  "hint": "Починить и поставить на колёса транспорт",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_freeze",
+  "title": "/freeze",
+  "kind": "command",
+  "text": "/freeze",
+  "hint": "Заморозить игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_unfreeze",
+  "title": "/unfreeze",
+  "kind": "command",
+  "text": "/unfreeze",
+  "hint": "Разморозить игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_dl",
+  "title": "/dl",
+  "kind": "command",
+  "text": "/dl",
+  "hint": "Информация о транспорте",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_getorg",
+  "title": "/getorg",
+  "kind": "command",
+  "text": "/getorg",
+  "hint": "Узнать количество людей в организации в радиусе",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номер организации",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_getfam",
+  "title": "/getfam",
+  "kind": "command",
+  "text": "/getfam",
+  "hint": "Узнать количество людей в семье в радиусе",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номер семьи",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_getpeople",
+  "title": "/getpeople",
+  "kind": "command",
+  "text": "/getpeople",
+  "hint": "Узнать количество людей в радиусе",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_gotoveh",
+  "title": "/gotoveh",
+  "kind": "command",
+  "text": "/gotoveh",
+  "hint": "Телепортироваться к транспорту",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_getveh",
+  "title": "/getveh",
+  "kind": "command",
+  "text": "/getveh",
+  "hint": "Телепортировать транспорт к себе",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_getvehplate",
+  "title": "/getvehplate",
+  "kind": "command",
+  "text": "/getvehplate",
+  "hint": "Узнать ID транспорта по номерному знаку",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номерной знак",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_gethere",
+  "title": "/gethere",
+  "kind": "command",
+  "text": "/gethere",
+  "hint": "Телепортировать к себе",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_house",
+  "title": "/house",
+  "kind": "command",
+  "text": "/house",
+  "hint": "Телепортироваться к дому",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номер дома",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_biz",
+  "title": "/biz",
+  "kind": "command",
+  "text": "/biz",
+  "hint": "Телепортироваться к бизнесу",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номер бизнеса",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_setdim",
+  "title": "/setdim",
+  "kind": "command",
+  "text": "/setdim",
+  "hint": "Установить виртуальный мир",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Номер мира",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_dim",
+  "title": "/dim",
+  "kind": "command",
+  "text": "/dim",
+  "hint": "Узнать виртуальный мир",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_vehinfo",
+  "title": "/vehinfo",
+  "kind": "command",
+  "text": "/vehinfo",
+  "hint": "Информация о контроллере транспорта",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_setplayerdim",
+  "title": "/setplayerdim",
+  "kind": "command",
+  "text": "/setplayerdim",
+  "hint": "Установить виртуальный мир игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Номер мира",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_playerveh",
+  "title": "/playerveh",
+  "kind": "command",
+  "text": "/playerveh",
+  "hint": "Получить список заспавненных ТС игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_a",
+  "title": "/a",
+  "kind": "command",
+  "text": "/a",
+  "hint": "Написать в чат администрации",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "Сообщение",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_online",
+  "title": "/online",
+  "kind": "command",
+  "text": "/online",
+  "hint": "Список игроков онлайн",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_chide",
+  "title": "/chide",
+  "kind": "command",
+  "text": "/chide",
+  "hint": "Скрыть или показать себя в режиме Admin",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_pname",
+  "title": "/pname",
+  "kind": "command",
+  "text": "/pname",
+  "hint": "Узнать имя игрока по ID",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_dl2",
+  "title": "/dl2",
+  "kind": "command",
+  "text": "/dl2",
+  "hint": "Расширенная информация о транспорте",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_fixcar2",
+  "title": "/fixcar2",
+  "kind": "command",
+  "text": "/fixcar2",
+  "hint": "Починить транспорт (вариант 2)",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_checkfreeze",
+  "title": "/checkfreeze",
+  "kind": "command",
+  "text": "/checkfreeze",
+  "hint": "Проверить, заморожен ли игрок",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_setdirt",
+  "title": "/setdirt",
+  "kind": "command",
+  "text": "/setdirt",
+  "hint": "Установить загрязнённость транспорта",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_resetclothes",
+  "title": "/resetclothes",
+  "kind": "command",
+  "text": "/resetclothes",
+  "hint": "Сбросить одежду игрока",
+  "group": "2 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_acolor",
+  "title": "/acolor",
+  "kind": "command",
+  "text": "/acolor",
+  "hint": "Цветовое обозначение ников по фракциям",
+  "group": "2 уровень",
+  "params": []
+ },
+ {
+  "id": "c_hpall",
+  "title": "/hpall",
+  "kind": "command",
+  "text": "/hpall",
+  "hint": "Установить здоровье в радиусе",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Здоровье",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_armorall",
+  "title": "/armorall",
+  "kind": "command",
+  "text": "/armorall",
+  "hint": "Установить броню в радиусе",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Броня",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_tpcor",
+  "title": "/tpcor",
+  "kind": "command",
+  "text": "/tpcor",
+  "hint": "Телепортироваться по координатам",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "X",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Y",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Z",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "c_templeader",
+  "title": "/templeader",
+  "kind": "command",
+  "text": "/templeader",
+  "hint": "Выдать себе временное лидерство",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "Номер организации",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_warn",
+  "title": "/warn",
+  "kind": "command",
+  "text": "/warn",
+  "hint": "Выдать предупреждение",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Забрать оружие (1/0)",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "c_unwarn",
+  "title": "/unwarn",
+  "kind": "command",
+  "text": "/unwarn",
+  "hint": "Снять предупреждение",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Причина снятия",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_getcarinv",
+  "title": "/getcarinv",
+  "kind": "command",
+  "text": "/getcarinv",
+  "hint": "Просмотр багажника транспорта",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_getinv",
+  "title": "/getinv",
+  "kind": "command",
+  "text": "/getinv",
+  "hint": "Просмотр инвентаря игрока по номеру аккаунта",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "Номер аккаунта",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_arendplayer",
+  "title": "/arendplayer",
+  "kind": "command",
+  "text": "/arendplayer",
+  "hint": "Отменить аренду скутера",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "ID транспорта",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_as",
+  "title": "/as",
+  "kind": "command",
+  "text": "/as",
+  "hint": "Отправить сообщение всем в радиусе",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "Радиус",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Сообщение",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "c_cancelskin",
+  "title": "/cancelskin",
+  "kind": "command",
+  "text": "/cancelskin",
+  "hint": "Отменить смену скина игроку",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "c_funfreeze",
+  "title": "/funfreeze",
+  "kind": "command",
+  "text": "/funfreeze",
+  "hint": "Заморозить игрока с анимацией",
+  "group": "3 уровень",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   }
+  ]
+ },
+ {
+  "id": "p_jail",
+  "title": "Деморган",
+  "kind": "punish",
+  "text": "/jail",
+  "hint": "Посадить в деморган",
+  "group": "Наказания",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Минуты",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Забрать оружие (1/0)",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p3"
+   }
+  ]
+ },
+ {
+  "id": "p_mute",
+  "title": "Заглушить чат",
+  "kind": "punish",
+  "text": "/mute",
+  "hint": "Заглушить игрока",
+  "group": "Наказания",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Минуты",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "p_rmute",
+  "title": "Заглушить репорт",
+  "kind": "punish",
+  "text": "/rmute",
+  "hint": "Заглушить репорт игроку",
+  "group": "Наказания",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Минуты",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "p_kick",
+  "title": "Отключить игрока",
+  "kind": "punish",
+  "text": "/kick",
+  "hint": "Отключить игрока",
+  "group": "Наказания",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   }
+  ]
+ },
+ {
+  "id": "p_warn",
+  "title": "Предупреждение",
+  "kind": "punish",
+  "text": "/warn",
+  "hint": "Выдать предупреждение",
+  "group": "Наказания",
+  "params": [
+   {
+    "label": "ID игрока",
+    "kind": "id",
+    "value": "",
+    "ask": true,
+    "key": "p0"
+   },
+   {
+    "label": "Забрать оружие (1/0)",
+    "kind": "number",
+    "value": "",
+    "ask": true,
+    "key": "p1"
+   },
+   {
+    "label": "Причина",
+    "kind": "text",
+    "value": "",
+    "ask": true,
+    "key": "p2"
+   }
+  ]
+ },
+ {
+  "id": "act_tp_player",
+  "title": "К игроку",
+  "kind": "click",
+  "point": "menu_tp_to_player"
+ },
+ {
+  "id": "act_follow",
+  "title": "Следить",
+  "kind": "click",
+  "point": "menu_follow"
+ },
+ {
+  "id": "act_tp_me",
+  "title": "К себе",
+  "kind": "click",
+  "point": "menu_tp_to_me"
+ },
+ {
+  "id": "act_mark",
+  "title": "Метка",
+  "kind": "click",
+  "point": "menu_mark"
+ },
+ {
+  "id": "act_pass",
+  "title": "Передать",
+  "kind": "click",
+  "point": "menu_pass"
+ },
+ {
+  "id": "act_close",
+  "title": "Закрыть",
+  "kind": "click",
+  "point": "menu_close"
+ }
+]

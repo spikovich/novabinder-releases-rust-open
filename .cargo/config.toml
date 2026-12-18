@@ -1,0 +1,6 @@
+[resolver]
+incompatible-rust-versions = "fallback"
+[net]
+retry = 4
+[http]
+timeout = 90

@@ -1,0 +1,26 @@
+[package]
+name = "nova-rust"
+version = "0.5.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+opt-level = 2
+strip = true
+panic = "abort"
+
+[dependencies]
+serde_json = "1"
+serde = {version="1",features=["derive"]}
+egui = "=0.31.1"
+base64 = "0.22"
+flate2 = "1"
+chrono = "0.4"
+zip = {version="2.4",default-features=false,features=["deflate"]}
+[target.'cfg(windows)'.dependencies]
+eframe = {version="=0.31.1",default-features=false,features=["default_fonts","glow"]}
+windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_System_DataExchange","Win32_System_Memory","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_SystemInformation","Win32_UI_HiDpi","Win32_System_Threading","Win32_UI_Shell","Win32_Storage_FileSystem"] }
+windows = {version="0.58.0",features=["Media_Ocr","Graphics_Imaging","Foundation","Foundation_Collections","Storage_Streams","Globalization"]}
+ureq = {version="2.12",default-features=false,features=["tls","gzip"]}
+scraper = "0.22"
+wry = {version="=0.50.5", default-features=false,features=["os-webview"]}

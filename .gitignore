@@ -1,0 +1,7 @@
+target/
+NovaData/
+page*.ppm
+*.zip
+*:Zone.Identifier
+*.exe
+*.dll

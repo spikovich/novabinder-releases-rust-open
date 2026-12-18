@@ -1,0 +1,321 @@
+use crate::model::*;
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Click(String),
+    Move(String),
+    Key(String),
+    Wait(u64),
+    Text(String, bool),
+    Before,
+    Check,
+    Sent,
+    Enter,
+    Pixel(String, String, u64),
+}
+pub fn render(s: &str, p: &Profile, id: &str) -> String {
+    let now = chrono::Local::now();
+    s.replace("{админ}", &p.behavior.admin_name)
+        .replace("{время}", &now.format("%H:%M").to_string())
+        .replace("{дата}", &now.format("%d.%m.%Y").to_string())
+        .replace("{id}", id)
+        .replace("{ID}", id)
+        .lines()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned()
+}
+pub fn check(v: &Param) -> Result<(), String> {
+    let s = v.value.trim();
+    let valid = match v.kind.as_str() {
+        "id" => s.len() <= 7 && s.bytes().all(|b| b.is_ascii_digit()),
+        "number" => s
+            .replace(',', ".")
+            .parse::<f64>()
+            .is_ok_and(|f| f.is_finite()),
+        _ => true,
+    };
+    if !valid || s.is_empty() || s.chars().any(char::is_control) {
+        Err(format!("Проверь поле «{}»", v.label))
+    } else {
+        Ok(())
+    }
+}
+pub fn compose(b: &Button, preview: bool) -> Result<Vec<String>, String> {
+    let mut v = vec![];
+    for (t, keys) in std::iter::once((&b.text, b.head_keys.as_ref()))
+        .chain(b.chain.iter().map(|x| (&x.text, Some(&x.keys))))
+    {
+        let mut s = t.trim().to_owned();
+        if !s.starts_with('/') || s.contains(['\n', '\r']) {
+            return Err("Команда начинается с /".into());
+        }
+        for param in &b.params {
+            if keys.is_some_and(|k| !k.contains(&param.key)) {
+                continue;
+            }
+            s.push(' ');
+            if preview && param.value.is_empty() {
+                s.push_str(&format!("[{}]", param.label));
+            } else {
+                check(param)?;
+                s.push_str(param.value.trim());
+            }
+        }
+        v.push(s);
+    }
+    Ok(v)
+}
+pub fn queue(s: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    s.lines()
+        .filter_map(|line| {
+            let clean = line.trim_matches(|c: char| c.is_whitespace() || c == '`' || c == '>');
+            if !clean.starts_with('/')
+                || clean.len() < 2
+                || clean.len() > 512
+                || clean.chars().any(char::is_control)
+                || !seen.insert(clean.to_lowercase())
+            {
+                None
+            } else {
+                Some(clean.to_owned())
+            }
+        })
+        .take(500)
+        .collect()
+}
+pub fn steps(v: &[Step], p: &Profile, id: &str) -> Result<Vec<Op>, String> {
+    let mut out = vec![];
+    for x in v {
+        out.push(match x.r#type.as_str() {
+            "wait" => Op::Wait(x.ms.min(60000)),
+            "click" => Op::Click(x.point.clone()),
+            "move" => Op::Move(x.point.clone()),
+            "paste" | "text" => Op::Text(render(&x.text, p, id), false),
+            "type" => Op::Text(render(&x.text, p, id), true),
+            "key" => Op::Key(x.key.clone()),
+            "pixel" => Op::Pixel(x.point.clone(), x.text.clone(), x.ms.min(60000)),
+            t => return Err(format!("Неизвестный шаг {t}")),
+        })
+    }
+    Ok(out)
+}
+pub fn chat(text: &str, s: &Settings, p: &Profile, send: bool) -> Vec<Op> {
+    let mut a = vec![
+        Op::Text(text.into(), p.behavior.paste_method == "typing"),
+        Op::Wait(p.timing.after_paste_ms.min(3000)),
+    ];
+    if !s.chat_key.is_empty() {
+        a.insert(0, Op::Wait(s.chat_ms.min(3000)));
+        a.insert(0, Op::Key(s.chat_key.clone()));
+    }
+    if send {
+        a.push(Op::Enter)
+    }
+    a
+}
+pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, String> {
+    fn add(
+        b: &Button,
+        p: &Profile,
+        s: &Settings,
+        id: &str,
+        a: &mut Vec<Op>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 3 || a.len() > 500 {
+            return Err("Слишком много действий".into());
+        }
+        let send = s.send && b.send;
+        match b.kind.as_str() {
+            "reply" => {
+                if s.auto_click {
+                    a.push(Op::Click("reply_field".into()));
+                    if p.behavior.clear_field {
+                        a.push(Op::Key("Ctrl+A".into()));
+                        a.push(Op::Wait(30))
+                    }
+                }
+                let prefix = if p.behavior.prefix_all {
+                    &p.behavior.reply_prefix
+                } else {
+                    ""
+                };
+                let txt = render(&format!("{prefix} {}", b.text), p, id);
+                if txt.is_empty() {
+                    return Err("Нет текста ответа".into());
+                }
+                if send && s.auto_click {
+                    a.push(Op::Before)
+                }
+                a.push(Op::Text(txt, p.behavior.paste_method == "typing"));
+                a.push(Op::Wait(p.timing.after_paste_ms.min(3000)));
+                if send {
+                    a.extend([
+                        Op::Check,
+                        Op::Wait(p.timing.before_send_ms.min(2000)),
+                        Op::Enter,
+                    ]);
+                    if s.auto_click {
+                        a.extend([Op::Wait(100), Op::Sent]);
+                    }
+                }
+            }
+            "command" | "punish" => {
+                let lines = compose(b, false)?;
+                if !send && lines.len() > 1 {
+                    return Err("Для цепочки включи отправку".into());
+                }
+                for (i, line) in lines.iter().enumerate() {
+                    if i > 0 {
+                        a.push(Op::Wait(b.chain_ms.min(60000)))
+                    }
+                    a.extend(chat(&render(line, p, id), s, p, send))
+                }
+            }
+            "chat" => a.extend(chat(&render(&b.text, p, id), s, p, send)),
+            "click" => a.push(Op::Click(b.point.clone())),
+            "steps" => a.extend(steps(&b.steps, p, id)?),
+            _ => return Err("Вид действия не поддерживается".into()),
+        }
+        if send || matches!(b.kind.as_str(), "click" | "steps") {
+            for x in &b.after {
+                a.push(Op::Wait(b.after_ms.min(60000)));
+                add(x, p, s, id, a, depth + 1)?
+            }
+        }
+        Ok(())
+    }
+    let mut out = vec![];
+    add(b, p, s, id, &mut out, 0)?;
+    if out.is_empty() || out.len() > 512 {
+        return Err("Пустой или слишком длинный план".into());
+    }
+    Ok(out)
+}
+pub const W: usize = 64;
+pub const H: usize = 18;
+pub const N: usize = W * H;
+pub const PAGE: usize = 8;
+pub const HOLD: u64 = 480;
+pub type Patch = [u32; N];
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Hidden,
+    Checking,
+    Ready,
+}
+#[derive(Default)]
+pub struct Gate {
+    pub hold: Option<u64>,
+    pub state: State,
+    miss: Option<u64>,
+    hits: u8,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Signal {
+    Match,
+    Missing,
+    Background,
+    Busy,
+}
+impl Gate {
+    pub fn sample(&mut self, now: u64, s: Signal) -> State {
+        match s {
+            Signal::Background => {
+                *self = Self {
+                    hold: self.hold,
+                    ..Default::default()
+                }
+            }
+            Signal::Busy => {
+                if self.state != State::Hidden {
+                    self.state = State::Checking;
+                }
+            }
+            Signal::Match => {
+                self.miss = None;
+                self.hits = self.hits.saturating_add(1);
+                if self.hits >= 2 || self.state != State::Hidden {
+                    self.state = State::Ready
+                }
+            }
+            Signal::Missing => {
+                self.hits = 0;
+                let since = *self.miss.get_or_insert(now);
+                if now.saturating_sub(since) >= self.hold.unwrap_or(HOLD) {
+                    self.state = State::Hidden
+                } else if self.state != State::Hidden {
+                    self.state = State::Checking
+                }
+            }
+        }
+        self.state
+    }
+}
+fn gold(c: u32) -> bool {
+    let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+    r >= 182 && (125..=249).contains(&g) && b <= 126 && r > b + 86
+}
+pub fn valid_patch(p: &Patch) -> bool {
+    p.iter().filter(|&&c| gold(c)).count() >= 28
+}
+// A small rectangle under the cursor replaces a whole-frame search. Match
+// yellow text on a dark button or the filled background of a bright button.
+pub fn matches_patch(base: &Patch, p: &Patch) -> bool {
+    let (mut n, mut hit, mut total) = (0, 0, 0);
+    for (&a, &b) in base.iter().zip(p) {
+        let (m, k) = (gold(a), gold(b));
+        n += m as usize;
+        total += k as usize;
+        hit += (m && k) as usize;
+    }
+    n >= 28
+        && total >= 24
+        && (hit * 100 >= n * 53 || (n > N / 2 && total >= 45) || (n < N / 2 && total > N / 2))
+}
+
+pub fn changed(a: &[u32], b: &[u32]) -> usize {
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| {
+            [0, 8, 16]
+                .iter()
+                .any(|k| ((**x >> k) & 255u32).abs_diff((**y >> k) & 255) > 48)
+        })
+        .count()
+}
+pub fn one_id(text: &str) -> Option<&str> {
+    let after = text.split_once('#').map(|x| x.1).unwrap_or(text);
+    let mut ids = after
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|x| !x.is_empty());
+    let id = ids.next()?;
+    if id.len() > 7 || ids.next().is_some() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+pub fn planned(
+    b: &Button,
+    p: &Profile,
+    s: &Settings,
+    id: &str,
+    already_open: bool,
+) -> Result<Vec<Op>, String> {
+    let mut ops = plan(b, p, s, id)?;
+    if already_open
+        && matches!(b.kind.as_str(), "chat" | "command" | "punish")
+        && matches!(ops.as_slice(), [Op::Key(_), Op::Wait(_), ..])
+    {
+        ops.drain(0..2);
+        if p.behavior.clear_field {
+            ops.splice(0..0, [Op::Key("Ctrl+A".into()), Op::Wait(30)]);
+        }
+    }
+    Ok(ops)
+}

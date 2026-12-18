@@ -1,5 +1,26 @@
 # Nova Binder
 
+> ## Nova Rust 0.5.0
+>
+> В этом форке лежит **Nova Rust**: независимый экспериментальный порт Nova Binder 0.5.19 на Rust (egui + WebView2, Windows x64).
+> Успешного запуска на Windows и в GTA пока не было, поэтому оригинал и профили сохрани до проверки.
+>
+> | Что | Где |
+> |---|---|
+> | Исходный код | [`src/`](src), [`Cargo.toml`](Cargo.toml) |
+> | Тесты | [`tests/port.rs`](tests/port.rs), отчёт в [`docs/tests.txt`](docs/tests.txt) |
+> | Каталог команд, правила, пример пакета | [`assets/`](assets) |
+> | Как начать (для пользователя) | [`docs/START.txt`](docs/START.txt) |
+> | Сборка и расширение | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
+> | Состояние переноса и ограничения | [`docs/STATUS.md`](docs/STATUS.md) |
+> | Скриншоты (программный рендер) | [`docs/screens/nova-rust/`](docs/screens/nova-rust) |
+> | Сторонние лицензии | [`docs/ThirdParty.txt`](docs/ThirdParty.txt) |
+>
+> Быстрая сборка: `cargo test --locked --release && cargo build --locked --release`.
+> Готовый `NovaRust.exe` с `WebView2Loader.dll` в git не хранятся. Их место в релизах.
+>
+> ---
+
 Программа для администраторов Nova RP. Лежит поверх игры и сводит работу в окне «Помощь игроку» к одному нажатию. Готовый ответ вставляется и отправляется, кнопки действий нажимаются сами, команды уходят в чат.
 
 ![Панель и поп-ап поверх игры](docs/screens/panel_fullhd.png)

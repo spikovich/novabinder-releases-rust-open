@@ -1,0 +1,1819 @@
+use crate::{bridge::*, engine::*, model::*};
+use std::{
+    mem::{size_of, zeroed},
+    ptr::{null, null_mut},
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{DataExchange::*, LibraryLoader::*, Memory::*},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn rgb(c: u32) -> u32 {
+    ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255)
+}
+unsafe fn clipboard(hwnd: HWND, s: &str) -> bool {
+    let v = wide(s);
+    let n = v.len() * 2;
+    let h = GlobalAlloc(GMEM_MOVEABLE, n);
+    if h.is_null() {
+        return false;
+    }
+    let dst = GlobalLock(h);
+    if dst.is_null() {
+        GlobalFree(h);
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(v.as_ptr(), dst.cast(), v.len());
+    GlobalUnlock(h);
+    if OpenClipboard(hwnd) == 0 {
+        GlobalFree(h);
+        return false;
+    }
+    let ok = EmptyClipboard() != 0 && !SetClipboardData(13, h).is_null();
+    CloseClipboard();
+    if !ok {
+        GlobalFree(h);
+    }
+    ok
+}
+unsafe fn paste() -> bool {
+    let mut keys: [INPUT; 4] = zeroed();
+    for (i, key) in [VK_CONTROL, 0x56, 0x56, VK_CONTROL].into_iter().enumerate() {
+        keys[i].r#type = INPUT_KEYBOARD;
+        keys[i].Anonymous.ki.wVk = key;
+        keys[i].Anonymous.ki.dwFlags = if i >= 2 { KEYEVENTF_KEYUP } else { 0 };
+    }
+    let sent = SendInput(4, keys.as_ptr(), size_of::<INPUT>() as _);
+    if (1..4).contains(&sent) {
+        let k = if sent == 2 { 2 } else { 3 };
+        SendInput(
+            4 - k,
+            keys.as_ptr().add(k as usize),
+            size_of::<INPUT>() as _,
+        );
+    }
+    sent == 4
+}
+struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    orig: HGDIOBJ,
+    bits: *mut u32,
+}
+impl Surface {
+    unsafe fn new(w: i32, h: i32) -> Option<Self> {
+        let mut bi: BITMAPINFO = zeroed();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bmp.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let orig = SelectObject(dc, bmp);
+        if orig.is_null() {
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            return None;
+        }
+        Some(Self {
+            dc,
+            bmp,
+            orig,
+            bits: bits.cast(),
+        })
+    }
+    unsafe fn grab(&self, x: i32, y: i32) -> Option<Patch> {
+        let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return None;
+        }
+        let ok = BitBlt(self.dc, 0, 0, W as _, H as _, screen, x, y, SRCCOPY);
+        ReleaseDC(null_mut(), screen);
+        if ok == 0 || GdiFlush() == 0 {
+            return None;
+        }
+        Some(*self.bits.cast::<Patch>())
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.orig);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+unsafe fn fill(dc: HDC, x: i32, y: i32, w: i32, h: i32, c: u32) {
+    let b = CreateSolidBrush(rgb(c));
+    FillRect(
+        dc,
+        &RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        b,
+    );
+    DeleteObject(b);
+}
+unsafe fn label(
+    dc: HDC,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    s: &str,
+    color: u32,
+    size: i32,
+    bold: bool,
+    flags: u32,
+) {
+    let f = CreateFontW(
+        -size,
+        0,
+        0,
+        0,
+        if bold { 600 } else { 400 },
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        wide("Segoe UI").as_ptr(),
+    );
+    let old = SelectObject(dc, f);
+    SetTextColor(dc, rgb(color));
+    SetBkMode(dc, TRANSPARENT as _);
+    let mut r = RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+    let mut chars = wide(s);
+    DrawTextW(
+        dc,
+        chars.as_mut_ptr(),
+        -1,
+        &mut r,
+        flags | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
+    DeleteObject(f);
+}
+const LEFT: u32 = DT_SINGLELINE | DT_VCENTER;
+const MID: u32 = LEFT | DT_CENTER;
+const WHITE: u32 = 0xf0f4fc;
+const GRAY: u32 = 0xa7b5ca;
+const DARK: u32 = 0x141b27;
+#[derive(Clone, Copy)]
+struct Target {
+    window: HWND,
+    pid: u32,
+    left: i32,
+    top: i32,
+    w: i32,
+    h: i32,
+    base: Patch,
+}
+impl Target {
+    unsafe fn active(&self) -> bool {
+        let mut pid = 0;
+        GetForegroundWindow() == self.window
+            && GetWindowThreadProcessId(self.window, &mut pid) != 0
+            && pid == self.pid
+    }
+    unsafe fn test(&self, reader: &Surface) -> Signal {
+        if !self.active() {
+            return Signal::Background;
+        }
+        if !valid_patch(&self.base) {
+            return Signal::Missing;
+        }
+        let mut r: RECT = zeroed();
+        if GetClientRect(self.window, &mut r) == 0 || r.right != self.w || r.bottom != self.h {
+            return Signal::Missing;
+        }
+        let mut p = POINT {
+            x: self.left,
+            y: self.top,
+        };
+        if ClientToScreen(self.window, &mut p) == 0 {
+            return Signal::Missing;
+        }
+        if GetAncestor(
+            WindowFromPoint(POINT {
+                x: p.x + W as i32 / 2,
+                y: p.y + H as i32 / 2,
+            }),
+            GA_ROOT,
+        ) != self.window
+        {
+            return Signal::Missing;
+        }
+        if reader
+            .grab(p.x, p.y)
+            .is_some_and(|pic| matches_patch(&self.base, &pic))
+        {
+            Signal::Match
+        } else {
+            Signal::Missing
+        }
+    }
+}
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as _,
+        WM_ERASEBKGND => 1,
+        WM_DESTROY => 0,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            let src = GetWindowLongPtrW(h, GWLP_USERDATA) as HDC;
+            if !src.is_null() {
+                BitBlt(
+                    dc,
+                    0,
+                    0,
+                    ps.rcPaint.right,
+                    ps.rcPaint.bottom,
+                    src,
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+            }
+            EndPaint(h, &ps);
+            0
+        }
+        _ => DefWindowProcW(h, msg, wp, lp),
+    }
+}
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+#[link(name = "runtimeobject")]
+extern "system" {
+    fn RoInitialize(init: u32) -> i32;
+    fn RoUninitialize();
+}
+pub fn error(s: &str) {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(s).as_ptr(),
+            wide("Nova Rust").as_ptr(),
+            MB_OK | MB_TOPMOST,
+        );
+    }
+}
+pub fn running() -> bool {
+    unsafe {
+        let h = FindWindowW(wide("NovaRustOverlay05").as_ptr(), null());
+        if h.is_null() {
+            return false;
+        }
+        focus_editor();
+        true
+    }
+}
+unsafe fn focus_editor() {
+    let e = FindWindowW(null(), wide("Nova Rust").as_ptr());
+    if !e.is_null() {
+        ShowWindowAsync(e, SW_RESTORE);
+        SetForegroundWindow(e);
+    }
+}
+unsafe fn down(k: u16) -> bool {
+    GetAsyncKeyState(k as _) < 0
+}
+unsafe fn held(k: &[u16]) -> bool {
+    !k.is_empty() && (16..=18).all(|m| k.contains(&m) == down(m)) && k.iter().all(|i| down(*i))
+}
+unsafe fn pos() -> POINT {
+    let mut p = zeroed();
+    GetCursorPos(&mut p);
+    p
+}
+unsafe fn inside(h: HWND) -> POINT {
+    let mut p = pos();
+    ScreenToClient(h, &mut p);
+    p
+}
+unsafe fn rect(h: HWND) -> RECT {
+    let mut r = zeroed();
+    GetClientRect(h, &mut r);
+    r
+}
+unsafe fn absolute(h: HWND, x: i32, y: i32) -> POINT {
+    let mut pt = POINT { x, y };
+    ClientToScreen(h, &mut pt);
+    pt
+}
+unsafe fn bind(reader: &Surface, own: HWND, force: bool) -> Result<Target, String> {
+    let w = GetForegroundWindow();
+    let mut pid = 0;
+    let r = rect(w);
+    if w.is_null()
+        || w == own
+        || GetWindowThreadProcessId(w, &mut pid) == 0
+        || pid == std::process::id()
+        || r.right < 640
+        || r.bottom < 400
+    {
+        return Err("Открой окно игры и повтори".into());
+    }
+    let p = inside(w);
+    let left = p.x - W as i32 / 2;
+    let top = p.y - H as i32 / 2;
+    let pt = absolute(w, left, top);
+    if left < 0 || top < 0 || left + W as i32 > r.right || top + H as i32 > r.bottom {
+        return Err("Наведи на кнопку внутри окна".into());
+    }
+    let base = reader.grab(pt.x, pt.y).ok_or("Ошибка снимка")?;
+    if !force && !valid_patch(&base) {
+        return Err("Наведи на жёлтую часть кнопки и повтори Ctrl + Alt + F8".into());
+    }
+    Ok(Target {
+        window: w,
+        pid,
+        left,
+        top,
+        w: r.right,
+        h: r.bottom,
+        base: if force { [0; N] } else { base },
+    })
+}
+unsafe fn locate(t: &Target, p: &Profile, key: &str) -> Result<POINT, String> {
+    let r = rect(t.window);
+    let pt = p
+        .points
+        .get(key)
+        .ok_or_else(|| format!("Нет точки {key}"))?;
+    let auto = positions(r.right, r.bottom);
+    let pt = if p.behavior.auto_points && pt.source == "auto" {
+        auto.get(key).unwrap_or(pt)
+    } else {
+        pt
+    };
+    if !pt.ready || !(0.0..1.0).contains(&pt.x) || !(0.0..1.0).contains(&pt.y) {
+        return Err(format!("Настрой точку {key}"));
+    }
+    Ok(absolute(
+        t.window,
+        (pt.x * r.right as f64).round() as _,
+        (pt.y * r.bottom as f64).round() as _,
+    ))
+}
+unsafe fn read_id(t: &Target, p: &Profile, mouse: bool) -> Result<String, String> {
+    use windows::{
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Media::Ocr::OcrEngine,
+        Storage::Streams::DataWriter,
+    };
+    let pt = if mouse {
+        pos()
+    } else {
+        locate(t, p, "header")?
+    };
+    let half = if mouse { 50 } else { 225 };
+    let width = half * 4;
+    let img = Surface::new(width, 100).ok_or("Нет буфера")?;
+    let screen = GetDC(null_mut());
+    if screen.is_null() {
+        return Err("Нет экрана".into());
+    }
+    let ok = StretchBlt(
+        img.dc,
+        0,
+        0,
+        width,
+        100,
+        screen,
+        pt.x - half,
+        pt.y - 25,
+        half * 2,
+        50,
+        SRCCOPY,
+    );
+    ReleaseDC(null_mut(), screen);
+    GdiFlush();
+    if ok == 0 {
+        return Err("Нет заголовка".into());
+    }
+    let read = || -> windows::core::Result<String> {
+        let data = DataWriter::new()?;
+        data.WriteBytes(std::slice::from_raw_parts(
+            img.bits.cast(),
+            width as usize * 100 * 4,
+        ))?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+            &data.DetachBuffer()?,
+            BitmapPixelFormat::Bgra8,
+            width,
+            100,
+        )?;
+        Ok(OcrEngine::TryCreateFromUserProfileLanguages()?
+            .RecognizeAsync(&bitmap)?
+            .get()?
+            .Text()?
+            .to_string())
+    };
+    let text = read().map_err(|_| "Windows OCR недоступен")?;
+    one_id(&text)
+        .map(String::from)
+        .ok_or("Неоднозначный ID. Проверь заголовок.".into())
+}
+unsafe fn field(t: &Target, p: &Profile) -> Result<Vec<u32>, String> {
+    let point = locate(t, p, "reply_field")?;
+    let left = (t.w as f32 * 0.15) as i32;
+    let right = (t.w as f32 * 0.30) as i32;
+    let origin = absolute(t.window, 0, 0);
+    let x = (point.x - left).max(origin.x);
+    let end = (point.x + right).min(origin.x + t.w);
+    let w = end - x;
+    if w <= 0 {
+        return Err("Нет поля ответа".into());
+    }
+    let buf = Surface::new(w, 17).ok_or("Ошибка буфера поля")?;
+    let dc = GetDC(null_mut());
+    if dc.is_null() {
+        return Err("Нет экрана".into());
+    }
+    let ok = BitBlt(buf.dc, 0, 0, w, 17, dc, x, point.y - 8, SRCCOPY);
+    ReleaseDC(null_mut(), dc);
+    if ok == 0 || GdiFlush() == 0 {
+        return Err("Поле не видно".into());
+    }
+    Ok(std::slice::from_raw_parts(buf.bits, w as usize * 17).to_vec())
+}
+unsafe fn key(code: u16, up: bool, unicode: bool) -> bool {
+    let mut x: INPUT = zeroed();
+    x.r#type = INPUT_KEYBOARD;
+    if unicode {
+        x.Anonymous.ki.wScan = code
+    } else {
+        x.Anonymous.ki.wVk = code
+    }
+    x.Anonymous.ki.dwFlags =
+        (if up { KEYEVENTF_KEYUP } else { 0 }) | (if unicode { KEYEVENTF_UNICODE } else { 0 });
+    SendInput(1, &x, size_of::<INPUT>() as _) == 1
+}
+unsafe fn combo(k: &str) -> Result<(), String> {
+    let keys = parse_key(k).ok_or_else(|| format!("Неизвестная клавиша {k}"))?;
+    if keys.iter().any(|k| *k < 8) {
+        return Err("Используй шаг «Клик»".into());
+    }
+    let mut ok = true;
+    for x in &keys {
+        ok &= key(*x, false, false)
+    }
+    for x in keys.iter().rev() {
+        ok &= key(*x, true, false)
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err("Windows отклонила ввод".into())
+    }
+}
+struct Task {
+    baseline: Vec<u32>,
+    limit: usize,
+    deadline: Option<u64>,
+    ops: VecDeque<Op>,
+    title: String,
+    count: bool,
+    due: u64,
+    start: POINT,
+    queued: Option<String>,
+    pixel: Option<u64>,
+    reply: bool,
+    clip: u32,
+    remaining: VecDeque<u16>,
+    wait_keys: u64,
+}
+impl Task {
+    unsafe fn new(
+        ops: Vec<Op>,
+        title: String,
+        count: bool,
+        queued: Option<String>,
+        now: u64,
+    ) -> Self {
+        let reply = ops.contains(&Op::Check)
+            || ops
+                .iter()
+                .any(|op| matches!(op,Op::Click(k) if k.starts_with("menu_")||k=="reply_field"));
+        Self {
+            baseline: vec![],
+            limit: 16,
+            deadline: None,
+            ops: ops.into(),
+            title,
+            count,
+            due: now + 50,
+            start: pos(),
+            queued,
+            pixel: None,
+            reply,
+            clip: 0,
+            remaining: VecDeque::new(),
+            wait_keys: now + 1100,
+        }
+    }
+    unsafe fn run(
+        &mut self,
+        now: u64,
+        t: &Target,
+        p: &Profile,
+        h: HWND,
+        reader: &Surface,
+    ) -> Result<bool, String> {
+        if !t.active() {
+            return Err("Игра потеряла фокус".into());
+        }
+        if now < self.due {
+            return Ok(false);
+        }
+        if [16, 17, 18].into_iter().any(|k| down(k)) {
+            if now < self.wait_keys {
+                return Ok(false);
+            }
+            return Err("Нажата клавиша-модификатор".into());
+        }
+        if self.reply && t.test(reader) != Signal::Match {
+            return Err("Репорт не подтверждён".into());
+        }
+        if !self.remaining.is_empty() {
+            for _ in 0..if p.timing.type_delay_ms > 0 { 1 } else { 16 } {
+                if let Some(c) = self.remaining.pop_front() {
+                    if !key(c, false, true) || !key(c, true, true) {
+                        return Err("Ввод отклонён".into());
+                    }
+                }
+            }
+            self.due = now + p.timing.type_delay_ms.min(1000);
+            return Ok(false);
+        }
+        let Some(op) = self.ops.pop_front() else {
+            return Ok(true);
+        };
+        match op {
+            Op::Click(ref k) | Op::Move(ref k) => {
+                let pt = locate(t, p, k)?;
+                if GetAncestor(WindowFromPoint(pt), GA_ROOT) != t.window {
+                    return Err("Точка перекрыта другим окном".into());
+                }
+                if SetCursorPos(pt.x, pt.y) == 0 {
+                    return Err("Курсор недоступен".into());
+                }
+                if matches!(op, Op::Click(_)) {
+                    std::thread::sleep(Duration::from_millis(p.timing.pre_click_ms.min(250)));
+                    if !t.active()
+                        || GetAncestor(WindowFromPoint(pos()), GA_ROOT) != t.window
+                        || pos().x.abs_diff(pt.x) > 3
+                        || pos().y.abs_diff(pt.y) > 3
+                    {
+                        return Err("Курсор сместился".into());
+                    }
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    std::thread::sleep(Duration::from_millis(p.timing.hold_ms.min(180)));
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                    self.due = now
+                        + p.timing.pre_click_ms.min(250)
+                        + p.timing.hold_ms.min(180)
+                        + p.timing.after_click_ms.min(2000)
+                }
+            }
+            Op::Wait(ms) => self.due = now + ms.min(60000),
+            Op::Key(k) => combo(&k)?,
+            Op::Text(x, typing) => {
+                if x.trim().is_empty() || x.len() > 8192 || x.chars().any(char::is_control) {
+                    return Err("Пустой или некорректный текст".into());
+                }
+                self.limit = (x.chars().count() * 2).clamp(16, 80);
+                if typing {
+                    self.remaining = x.encode_utf16().collect()
+                } else {
+                    if !clipboard(h, &x) || GetClipboardOwner() != h || !t.active() {
+                        return Err("Буфер обмена недоступен".into());
+                    }
+                    self.clip = GetClipboardSequenceNumber();
+                    if !paste() {
+                        return Err("Windows не приняла Ctrl+V".into());
+                    }
+                }
+            }
+            Op::Before => {
+                self.baseline = field(t, p)?;
+                self.deadline = None;
+            }
+            Op::Check | Op::Sent => {
+                if !self.baseline.is_empty() {
+                    let now_field = field(t, p)?;
+                    if changed(&self.baseline, &now_field) < self.limit {
+                        if now >= *self.deadline.get_or_insert(now + 450) {
+                            return Err(if op == Op::Sent {
+                                "Исчезновение текста не подтверждено. Проверь репорт."
+                            } else {
+                                "Вставка не подтверждена. Enter отменён."
+                            }
+                            .into());
+                        }
+                        self.ops.push_front(op);
+                        self.due = now + 75;
+                    } else {
+                        self.deadline = None;
+                        if op == Op::Check {
+                            self.baseline = now_field
+                        } else {
+                            self.baseline.clear()
+                        }
+                    }
+                }
+            }
+            Op::Enter => {
+                if self.clip != 0 && self.clip != GetClipboardSequenceNumber() {
+                    return Err("Буфер изменился до Enter".into());
+                }
+                combo("Enter")?;
+                self.clip = 0;
+            }
+            Op::Pixel(id, color, timeout) => {
+                let pt = locate(t, p, &id)?;
+                let expected = u32::from_str_radix(color.trim_start_matches('#'), 16)
+                    .map_err(|_| "Нужен цвет #RRGGBB")?;
+                let dc = GetDC(null_mut());
+                let c = GetPixel(dc, pt.x, pt.y);
+                ReleaseDC(null_mut(), dc);
+                if c != rgb(expected) {
+                    if now >= *self.pixel.get_or_insert(now + timeout) {
+                        return Err("Истекло ожидание цвета".into());
+                    }
+                    self.ops.push_front(Op::Pixel(id, color, timeout));
+                    self.due = now + 80
+                } else {
+                    self.pixel = None
+                }
+            }
+        }
+        Ok(self.ops.is_empty() && self.remaining.is_empty() && self.due <= now)
+    }
+}
+const PANEL_W: i32 = 510;
+const PANEL_H: i32 = 350;
+const TABS: [&str; 7] = [
+    "Репорт",
+    "Ответы",
+    "Клики",
+    "Чат",
+    "Команды",
+    "Санкции",
+    "Группы",
+];
+struct Panel {
+    h: HWND,
+    board: Surface,
+    screen: Surface,
+    reader: Surface,
+    ctx: egui::Context,
+    bus: Link,
+    rev: u64,
+    p: Arc<Profile>,
+    s: Settings,
+    target: Option<Target>,
+    tab_target: Option<Target>,
+    admin: bool,
+    gate: Gate,
+    manual: Option<bool>,
+    keys: Vec<(String, Vec<u16>, bool)>,
+    timer: Timer,
+    clock: String,
+    task: Option<Task>,
+    items: VecDeque<String>,
+    pause: bool,
+    issue_at: u64,
+    slot: String,
+    id: String,
+    tab: usize,
+    page: usize,
+    group: usize,
+    ring: bool,
+    chat: bool,
+    hover: Option<usize>,
+    origin: Option<(i32, i32)>,
+    tiles: Vec<(i32, i32, i32, i32, String)>,
+    notice: String,
+    until: u64,
+    session: Instant,
+    next: u64,
+    seconds: u64,
+    dirty: bool,
+    prev_mode: u8,
+    scale: f32,
+    samples: u64,
+    activity: u64,
+    report_total: i64,
+    labels: Vec<String>,
+}
+impl Panel {
+    fn now(&self) -> u64 {
+        self.session.elapsed().as_millis() as u64
+    }
+    fn log(&mut self, s: &str) {
+        self.flash(s);
+        emit(&self.bus, Event::Log(s.into()));
+        self.ctx.request_repaint();
+    }
+    fn flash(&mut self, s: &str) {
+        self.notice = s.into();
+        self.until = self.now() + 2200;
+        self.dirty = true
+    }
+    fn refresh(&mut self) {
+        let b = self.bus.lock().unwrap();
+        if b.count != self.report_total {
+            self.report_total = b.count;
+            self.dirty = true
+        }
+        if b.rev == self.rev {
+            return;
+        }
+        self.p = b.profile.clone();
+        self.s = b.settings.clone();
+        self.rev = b.rev;
+        self.labels = b.notes.clone();
+        self.scale = self.s.scale.clamp(0.8, 1.6);
+        self.gate.hold = Some(self.s.hold.min(2000));
+        self.dirty = true;
+        let mut keys = BTreeMap::new();
+        for (k, v) in [
+            ("bind", "Ctrl+Alt+F8"),
+            ("force", "Ctrl+Alt+F6"),
+            ("num", "Ctrl+Alt+M"),
+            ("tab", "Ctrl+Alt+F5"),
+            ("ocr", "Ctrl+Alt+I"),
+            ("find", "Ctrl+Alt+Q"),
+            ("manual", "Ctrl+Alt+F7"),
+            ("escape", "Escape"),
+        ] {
+            keys.insert(parse_key(v).unwrap(), k.into());
+        }
+        for (k, v) in &self.p.hotkeys {
+            if let Some(code) = parse_key(v) {
+                keys.entry(code).or_insert(k.clone());
+            }
+        }
+        for b in &self.p.buttons {
+            if let Some(code) = parse_key(&b.hotkey) {
+                keys.entry(code).or_insert(format!("do:{}", b.id));
+            }
+        }
+        if let Some(k) = parse_key(&self.s.chat_key) {
+            keys.entry(k).or_insert("chat".into());
+        }
+        keys.entry(vec![13]).or_insert("enter".into());
+        self.keys = keys.into_iter().map(|(k, v)| (v, k, true)).collect();
+    }
+    unsafe fn focus(&mut self, page: usize) {
+        emit(&self.bus, Event::Show(page));
+        self.ctx.request_repaint();
+        focus_editor()
+    }
+    unsafe fn trigger(&mut self, id: &str, review: bool) {
+        if !self.s.enabled || self.task.is_some() || !self.items.is_empty() && !self.pause {
+            return;
+        }
+        let Some(t) = self.target else { return };
+        let Some(b) = self.p.get(id).cloned() else {
+            return;
+        };
+        if self.gate.state == State::Checking && matches!(b.kind.as_str(), "reply" | "click") {
+            self.flash("Проверяю репорт");
+            return;
+        }
+        if !t.active() {
+            return;
+        }
+        if review
+            || (!b.params.is_empty() && b.params.iter().any(|a| a.ask || a.value.is_empty()))
+            || (self.s.confirm && matches!(b.kind.as_str(), "punish" | "command" | "steps"))
+            || (b.text.contains("{id}") && self.id.is_empty())
+        {
+            emit(&self.bus, Event::Edit(b.id, self.id.clone()));
+            self.ctx.request_repaint();
+            focus_editor();
+            return;
+        }
+        let cfg = self.s.clone();
+
+        match planned(&b, &self.p, &cfg, &self.id, self.chat) {
+            Ok(ops) => {
+                self.task = Some(Task::new(
+                    ops,
+                    b.title,
+                    b.count && b.kind == "reply" && b.send && cfg.send,
+                    None,
+                    self.now(),
+                ));
+                self.dirty = true
+            }
+            Err(x) => self.log(&x),
+        }
+    }
+    fn id_to(&mut self, v: String) {
+        self.id = v.clone();
+        self.bus.lock().unwrap().id = v;
+        self.dirty = true;
+    }
+    unsafe fn ocr(&mut self) {
+        let Some(t) = self.target.filter(|t| t.active()) else {
+            return;
+        };
+        self.id_to(String::new());
+        match read_id(&t, &self.p, false) {
+            Ok(id) => {
+                self.flash(&format!("Проверь ID  {id}"));
+                self.id_to(id)
+            }
+            Err(x) => self.flash(&x),
+        }
+    }
+    unsafe fn stop(&mut self) {
+        if let Some(t) = self.task.take() {
+            if self.p.behavior.return_cursor && self.target.is_some_and(|t| t.active()) {
+                SetCursorPos(t.start.x, t.start.y);
+            }
+        }
+        self.items.clear();
+        self.pause = false;
+        self.log("Выполнение остановлено")
+    }
+    unsafe fn queue(&mut self, q: Vec<String>) {
+        if !self.s.send || q.is_empty() || !self.s.enabled {
+            self.log("Проверь очередь, включение и Enter");
+            return;
+        }
+        if self.task.is_some() || !self.items.is_empty() {
+            self.flash("Очередь уже запущена");
+            return;
+        }
+        if let Some(t) = self.target {
+            SetForegroundWindow(t.window);
+            self.items = q.into();
+            self.issue_at = self.now() + 500;
+            self.pause = false;
+            self.flash("Очередь • пауза Ctrl+F10")
+        } else {
+            self.log("Сначала привяжи окно")
+        }
+    }
+    unsafe fn request(&mut self, r: Request) {
+        match r {
+            Request::Run(title, ops, count) => {
+                if self.task.is_some() || !self.s.enabled || !self.items.is_empty() {
+                    self.log("Биндер занят или выключен");
+                    return;
+                }
+                if let Some(t) = self.target {
+                    SetForegroundWindow(t.window);
+                    let mut task = Task::new(ops, title, count, None, self.now());
+                    task.due = self.now() + 350;
+                    self.task = Some(task);
+                } else {
+                    self.log("Сначала привяжи игру через Ctrl + Alt + F8")
+                }
+            }
+            Request::Pick(k) => {
+                self.slot = k;
+                self.flash("Снять точку • F8")
+            }
+            Request::Timer => {
+                self.timer.toggle(self.now());
+                self.dirty = true
+            }
+            Request::Reset => {
+                self.timer = Timer::default();
+                self.dirty = true
+            }
+            Request::Stop => self.stop(),
+            Request::Queue(q) => self.queue(q),
+            Request::Pause => {
+                self.pause = !self.pause;
+                if !self.pause {
+                    if let Some(t) = self.target {
+                        SetForegroundWindow(t.window);
+                        self.issue_at = self.now() + 500;
+                    }
+                }
+                self.flash(if self.pause {
+                    "Очередь приостановлена"
+                } else {
+                    "Очередь продолжена"
+                })
+            }
+            Request::ResetPos => {
+                emit(&self.bus, Event::Dock(16, 75));
+                SetWindowPos(
+                    self.h,
+                    HWND_TOPMOST,
+                    16,
+                    75,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                self.manual = Some(true);
+            }
+            Request::Refresh => self.dirty = true,
+        }
+    }
+    unsafe fn action(&mut self, k: &str) {
+        self.dirty = true;
+        let now = self.now();
+        if matches!(k, "bind" | "tab" | "force") {
+            match bind(&self.reader, self.h, k == "force") {
+                Ok(t) if k == "tab" => {
+                    if self.target.is_some_and(|x| x.window == t.window) {
+                        self.tab_target = Some(t);
+                        self.flash("Метка вкладки записана");
+                    } else {
+                        self.log("Сначала Ctrl+Alt+F8")
+                    }
+                }
+                Ok(t) => {
+                    self.target = Some(t);
+                    self.tab_target = None;
+                    self.admin = false;
+                    self.chat = false;
+                    self.id_to(String::new());
+                    self.gate = Gate::default();
+                    self.gate.hold = Some(self.s.hold);
+                    self.gate.sample(now, Signal::Match);
+                    self.manual = if k == "force" { Some(true) } else { None };
+                    self.next = 0;
+                    self.log("Окно привязано. F7 — показать панель");
+                }
+                Err(e) => {
+                    self.log(&e);
+                    error(&e)
+                }
+            }
+            return;
+        }
+        if k == "settings" {
+            self.focus(0);
+            return;
+        }
+        if k == "toggle" {
+            self.s.enabled = !self.s.enabled;
+            if !self.s.enabled {
+                self.stop()
+            }
+            emit(&self.bus, Event::Enabled(self.s.enabled));
+            self.flash(if self.s.enabled {
+                "Биндер включён"
+            } else {
+                "Биндер выключен"
+            });
+            return;
+        }
+        if !self.s.enabled {
+            return;
+        }
+        if self.chat && k.starts_with("do:") {
+            return;
+        }
+        match k {
+            "manual" => {
+                self.manual = None;
+                self.flash("Показ по профилю")
+            }
+            "capture" => {
+                if let Some(t) = self.target {
+                    let pos = inside(t.window);
+                    let r = rect(t.window);
+                    if pos.x < 0 || pos.y < 0 || pos.x >= r.right || pos.y >= r.bottom {
+                        return;
+                    }
+                    let key = if self.slot.is_empty() {
+                        "reply_field".into()
+                    } else {
+                        std::mem::take(&mut self.slot)
+                    };
+                    let mut point = self.p.points.get(&key).cloned().unwrap_or_default();
+                    point.ready = true;
+                    point.source = "manual".into();
+                    point.x = pos.x as f64 / r.right as f64;
+                    point.y = pos.y as f64 / r.bottom as f64;
+                    self.flash(&format!("Готово  •  {}", point.name));
+                    emit(&self.bus, Event::Point(key, point));
+                    self.ctx.request_repaint();
+                }
+            }
+            "popup" => self.manual = Some(self.prev_mode != 2),
+            "ocr" => self.ocr(),
+            "num" => {
+                if let Some(t) = self.target {
+                    match read_id(&t, &self.p, true) {
+                        Ok(id) => {
+                            self.id_to(id.clone());
+                            emit(&self.bus, Event::Number(id));
+                            self.ctx.request_repaint();
+                            focus_editor()
+                        }
+                        Err(x) => self.flash(&x),
+                    }
+                }
+            }
+            "notes" => self.focus(9),
+            "find" => self.focus(99),
+            "ring" => {
+                if !self.chat {
+                    self.open_ring()
+                }
+            }
+            "issue_start" => {
+                let q = self.bus.lock().unwrap().queue.clone();
+                self.queue(q)
+            }
+            "issue_pause" => self.request(Request::Pause),
+            "timer_toggle" => self.request(Request::Timer),
+            "timer_reset" => self.request(Request::Reset),
+            "stop" => self.stop(),
+            "reports_plus" => emit(&self.bus, Event::Count(1)),
+            "reports_minus" => emit(&self.bus, Event::Count(-1)),
+            "reply_no_send" => {
+                self.s.send = !self.s.send;
+                emit(&self.bus, Event::ReplyMode(self.s.send))
+            }
+            "chat" => {
+                if self.task.is_none() && !self.chat && self.gate.state == State::Hidden {
+                    self.chat = true;
+                    self.tab = 3;
+                    self.page = 0
+                }
+            }
+            "enter" | "escape" => {
+                if self.chat {
+                    self.chat = false;
+                    self.tab = 0
+                }
+                if self.ring {
+                    self.close_ring()
+                }
+            }
+            _ => {
+                if let Some(id) = k.strip_prefix("do:") {
+                    self.trigger(id, false)
+                }
+            }
+        }
+    }
+    unsafe fn progress(&mut self, now: u64) {
+        let Some(t) = self.target else { return };
+        if self.task.is_none() && now >= self.issue_at && !self.pause && !self.items.is_empty() {
+            if !self.s.send || !t.active() {
+                self.pause = true;
+                self.log("Очередь на паузе. Проверь фокус и Enter.");
+                return;
+            }
+            let text = self.items.front().unwrap().clone();
+            self.task = Some(Task::new(
+                chat(&text, &self.s, &self.p, true),
+                "Выдача".into(),
+                false,
+                Some(text),
+                now,
+            ));
+        }
+        let Some(task) = &mut self.task else { return };
+        if now < task.due && task.due - now <= 350 && task.ops.len() > 0 {
+            return;
+        }
+        let result = task.run(now, &t, &self.p, self.h, &self.reader);
+        if matches!(result, Ok(false)) {
+            return;
+        }
+        let x = self.task.take().unwrap();
+        if self.p.behavior.return_cursor && t.active() {
+            SetCursorPos(x.start.x, x.start.y);
+        }
+        let ok = result.is_ok();
+        let msg = match result {
+            Ok(_) => format!("Готово  •  {}", x.title),
+            Err(e) => format!("{}  •  {e}", x.title),
+        };
+        if let Some(text) = x.queued {
+            if ok {
+                self.items.pop_front();
+                emit(&self.bus, Event::Sent(text));
+                self.issue_at = now + self.s.issue_ms.clamp(600, 15000);
+            } else {
+                self.pause = true
+            }
+        }
+        self.flash(&msg);
+        emit(&self.bus, Event::Done(msg, ok, x.count));
+        self.ctx.request_repaint();
+    }
+    unsafe fn open_ring(&mut self) {
+        if self.ring {
+            self.close_ring();
+            return;
+        }
+        let mut old = zeroed();
+        GetWindowRect(self.h, &mut old);
+        self.origin = Some((old.left, old.top));
+        let cur = pos();
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as _;
+        GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let ww = (PANEL_W as f32 * self.scale) as i32;
+        let hh = (PANEL_H as f32 * self.scale) as i32;
+        let x = (cur.x - ww / 2)
+            .min(mi.rcWork.right - ww)
+            .max(mi.rcWork.left);
+        let y = (cur.y - hh / 2)
+            .min(mi.rcWork.bottom - hh)
+            .max(mi.rcWork.top);
+        SetWindowPos(
+            self.h,
+            HWND_TOPMOST,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE,
+        );
+        self.ring = true;
+        self.dirty = true;
+    }
+    unsafe fn close_ring(&mut self) {
+        if let Some((x, y)) = self.origin.take() {
+            SetWindowPos(
+                self.h,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE,
+            );
+        }
+        self.ring = false;
+        self.dirty = true;
+    }
+    unsafe fn tick(&mut self) -> bool {
+        let now = self.now();
+        let req = {
+            let mut b = self.bus.lock().unwrap();
+            if b.shutdown {
+                return false;
+            }
+            std::mem::take(&mut b.req)
+        };
+        self.refresh();
+        for r in req {
+            self.request(r)
+        }
+        if self.target.is_some_and(|t| IsWindow(t.window) == 0) {
+            self.stop();
+            self.target = None;
+            self.manual = None;
+            self.log("Игра закрыта. Нужна новая привязка.")
+        }
+        let active = self.target.is_some_and(|t| t.active());
+        let mut pressed = vec![];
+        for (k, key, was) in &mut self.keys {
+            if !active && k != "bind" && k != "tab" && k != "force" {
+                *was = true;
+                continue;
+            }
+            let n = held(key);
+            if n && !*was {
+                pressed.push(k.clone())
+            }
+            *was = n
+        }
+        for k in pressed {
+            self.action(&k)
+        }
+        if !self.s.enabled && (self.task.is_some() || !self.items.is_empty()) {
+            self.stop()
+        }
+        self.progress(now);
+        if now >= self.next {
+            self.next = now + 120;
+            let mut status = "Ожидание привязки • Ctrl + Alt + F8";
+            let before = self.gate.state;
+            let sig = if let Some(t) = self.target {
+                if !t.active() {
+                    if self.chat {
+                        self.tab = 0
+                    }
+                    self.chat = false;
+                    if self.ring {
+                        self.close_ring()
+                    }
+                    status = "Игра в фоне";
+                    Signal::Background
+                } else {
+                    self.admin = self
+                        .tab_target
+                        .is_some_and(|z| z.test(&self.reader) == Signal::Match);
+                    if self.task.is_some() {
+                        status = "Выполняется действие";
+                        Signal::Busy
+                    } else {
+                        self.samples += 1;
+                        let x = t.test(&self.reader);
+                        status = if x == Signal::Match {
+                            "Репорт распознан"
+                        } else {
+                            "Окно активно • ориентир не виден"
+                        };
+                        x
+                    }
+                }
+            } else {
+                Signal::Background
+            };
+            let state = self.gate.sample(now, sig);
+            if before != state {
+                self.dirty = true;
+                if state == State::Hidden {
+                    self.id_to(String::new());
+                }
+                if before == State::Hidden && state == State::Ready {
+                    self.tab = 0;
+                    self.page = 0;
+                    if self.p.behavior.report_id {
+                        self.ocr()
+                    }
+                }
+            }
+            let (clock, fire) = self.timer.tick(now, &self.s);
+            if self.clock != clock {
+                self.clock = clock;
+                self.dirty = true
+            }
+            if fire {
+                if self.s.sound {
+                    MessageBeepLocal(0x40);
+                }
+                self.flash("Таймер завершён")
+            }
+            if now >= self.seconds {
+                self.seconds = now + 1000;
+                if active {
+                    self.activity += 1;
+                    if self.activity >= 10 {
+                        emit(&self.bus, Event::Active(self.activity));
+                        self.activity = 0;
+                    }
+                }
+            }
+            let mut bus = self.bus.lock().unwrap();
+            bus.status = format!(
+                "{}    •    Проверок {}    •    В очереди {}",
+                status,
+                self.samples,
+                self.items.len()
+            );
+            bus.timer = self.clock.clone();
+        }
+        if self.until > 0 && now >= self.until {
+            self.until = 0;
+            self.dirty = true
+        }
+        let reported = self.gate.state != State::Hidden;
+        let full = self.ring
+            || self.manual.unwrap_or(match self.p.quick.show.as_str() {
+                "always" => true,
+                "panel" => self.admin || reported,
+                "hotkey" => false,
+                _ => reported || self.chat,
+            });
+        let mode = if !self.target.is_some_and(|t| t.active()) || !self.s.enabled {
+            0
+        } else if full {
+            2
+        } else if self.s.hud || self.until > 0 {
+            1
+        } else {
+            0
+        };
+        let (x, y) = self.mouse();
+        let hover = self
+            .tiles
+            .iter()
+            .position(|(l, t, w, h, _)| x >= *l && y >= *t && x < l + w && y < t + h);
+        if hover != self.hover {
+            self.hover = hover;
+            self.dirty = true
+        }
+        if mode != self.prev_mode {
+            self.prev_mode = mode;
+            self.dirty = true;
+            if mode == 0 {
+                ShowWindow(self.h, SW_HIDE);
+            }
+        }
+        if mode != 0 && self.dirty {
+            self.draw(mode);
+            self.dirty = false;
+        }
+        true
+    }
+    unsafe fn mouse(&self) -> (i32, i32) {
+        let p = inside(self.h);
+        (
+            (p.x as f32 / self.scale).floor() as i32,
+            (p.y as f32 / self.scale).floor() as i32,
+        )
+    }
+    fn deck(&self) -> Vec<String> {
+        if self.ring {
+            return self.p.ring.buttons.iter().take(8).cloned().collect();
+        }
+        let mut a = match self.tab {
+            0 => self.p.help_layout.bar.clone(),
+            3 => self.p.layout.bar.clone(),
+            6 => self
+                .p
+                .quick
+                .groups
+                .get(self.group)
+                .map(|g| g.buttons.clone())
+                .unwrap_or_default(),
+            k => self
+                .p
+                .buttons
+                .iter()
+                .filter(|b| match k {
+                    1 => b.kind == "reply",
+                    2 => matches!(b.kind.as_str(), "click" | "steps"),
+                    4 => matches!(b.kind.as_str(), "command" | "chat"),
+                    _ => b.kind == "punish",
+                })
+                .map(|b| b.id.clone())
+                .collect(),
+        };
+        a.retain(|i| self.p.get(i).is_some());
+        a
+    }
+    fn per_page(&self) -> usize {
+        self.p.quick.columns.clamp(1, 4) * 4
+    }
+    fn change(&mut self, delta: isize) {
+        let pages = self.deck().len().div_ceil(self.per_page()).max(1);
+        self.page = ((self.page as isize + delta).rem_euclid(pages as isize)) as usize;
+        self.dirty = true
+    }
+    unsafe fn click(&mut self, right: bool) {
+        let (x, y) = self.mouse();
+        self.dirty = true;
+        if self.prev_mode == 0 {
+            return;
+        }
+        if self.prev_mode == 1 || !self.ring && y < 40 {
+            if x > 460 {
+                self.manual = Some(self.prev_mode != 2)
+            } else if x > 400 {
+                self.focus(0)
+            } else {
+                ReleaseCapture();
+                SendMessageW(
+                    self.h,
+                    WM_NCLBUTTONDOWN,
+                    HTCAPTION as _,
+                    GetMessagePos() as _,
+                );
+                let mut r = zeroed();
+                if GetWindowRect(self.h, &mut r) != 0 {
+                    emit(&self.bus, Event::Dock(r.left, r.top));
+                }
+            }
+            return;
+        }
+        if !self.ring && y >= 42 && y < 76 {
+            self.tab = ((x.max(0) / 73) as usize).min(6);
+            self.page = 0;
+            return;
+        }
+        if !self.ring && y > 306 {
+            match x {
+                0..=50 => self.change(-1),
+                51..=105 => self.change(1),
+                106..=273 => {
+                    if !self.p.quick.groups.is_empty() {
+                        if self.tab == 6 {
+                            self.group = (self.group + 1) % self.p.quick.groups.len()
+                        }
+                        self.tab = 6;
+                        self.page = 0
+                    }
+                }
+                274..=355 => self.ocr(),
+                356..=434 => self.request(Request::Timer),
+                _ => self.focus(99),
+            }
+            return;
+        }
+        let id = self
+            .tiles
+            .iter()
+            .find(|(l, t, w, h, _)| x >= *l && y >= *t && x < l + w && y < t + h)
+            .map(|v| v.4.clone());
+        if self.ring {
+            self.close_ring()
+        }
+        if let Some(id) = id {
+            self.trigger(&id, right)
+        }
+    }
+    unsafe fn draw(&mut self, mode: u8) {
+        let dc = self.board.dc;
+        let ac = [0x63dbbf, 0x8bb6ff, 0xf6bb5e, 0xc7a0ff, 0xf994a7, 0xb5e070][self.s.theme % 6];
+        let hh = if mode == 1 { 40 } else { PANEL_H };
+        fill(dc, 0, 0, PANEL_W, hh, DARK);
+        fill(dc, 0, 0, 4, hh, ac);
+        let title = if self.until > 0 {
+            self.notice.clone()
+        } else if !self.items.is_empty() {
+            format!(
+                "Очередь  {}  •  {}",
+                self.items.len(),
+                if self.pause {
+                    "пауза"
+                } else {
+                    "идёт выдача"
+                }
+            )
+        } else {
+            format!(
+                "NOVA   /   {}   •   {}   •   {}",
+                self.report_total,
+                self.clock,
+                if self.s.send {
+                    "Enter"
+                } else {
+                    "вставка"
+                }
+            )
+        };
+        label(dc, 14, 0, 382, 40, &title, ac, 16, true, LEFT);
+        label(dc, 400, 0, 57, 40, "Меню", GRAY, 14, true, MID);
+        label(
+            dc,
+            460,
+            0,
+            49,
+            40,
+            if mode == 1 { "+" } else { "−" },
+            WHITE,
+            22,
+            true,
+            MID,
+        );
+        self.tiles.clear();
+        if mode == 2 {
+            let deck = self.deck();
+            let n = self.per_page();
+            let cols = self.p.quick.columns.clamp(1, 4);
+            let pages = deck.len().div_ceil(n).max(1);
+            if !self.ring {
+                self.page = self.page.min(pages - 1);
+                for (i, name) in TABS.iter().enumerate() {
+                    let l = i as i32 * 73;
+                    fill(
+                        dc,
+                        l,
+                        42,
+                        71,
+                        32,
+                        if i == self.tab { 0x35475e } else { 0x202c40 },
+                    );
+                    label(
+                        dc,
+                        l,
+                        42,
+                        71,
+                        32,
+                        name,
+                        if i == self.tab { ac } else { WHITE },
+                        13,
+                        true,
+                        MID,
+                    );
+                }
+            } else {
+                fill(dc, 0, 0, PANEL_W, hh, DARK);
+                label(dc, 167, 140, 176, 34, "NOVA", ac, 21, true, MID);
+                label(
+                    dc,
+                    159,
+                    175,
+                    192,
+                    32,
+                    "Выбери действие",
+                    WHITE,
+                    15,
+                    false,
+                    MID,
+                );
+            }
+            let skip = if self.ring { 0 } else { n * self.page };
+            for (i, k) in deck
+                .iter()
+                .skip(skip)
+                .take(if self.ring { 8 } else { n })
+                .enumerate()
+            {
+                let Some(b) = self.p.get(k) else { continue };
+                let (l, y, w, h) = if self.ring {
+                    let a = i as f64 * std::f64::consts::TAU / 8.;
+                    (
+                        182 + (a.sin() * 178.) as i32,
+                        151 - (a.cos() * 140.) as i32,
+                        146,
+                        47,
+                    )
+                } else {
+                    let width = 494 / cols as i32;
+                    (
+                        10 + (i % cols) as i32 * width,
+                        82 + (i / cols) as i32 * 44,
+                        width - 5,
+                        39,
+                    )
+                };
+                self.tiles.push((l, y, w, h, k.clone()));
+                let bg = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(
+                    if b.kind == "punish" {
+                        0x513039
+                    } else {
+                        0x253349
+                    },
+                );
+                let hot = self.hover == Some(i);
+                fill(dc, l, y, w, h, if hot { 0x345562 } else { bg });
+                if hot {
+                    fill(dc, l, y, 3, h, ac)
+                }
+                let t = if b.hotkey.is_empty() {
+                    b.title.clone()
+                } else {
+                    format!("{}  ·  {}", b.title, b.hotkey)
+                };
+                label(dc, l + 6, y, w - 12, h, &t, WHITE, 15, true, MID);
+            }
+            if !self.ring {
+                let preview = self
+                    .hover
+                    .and_then(|i| self.tiles.get(i))
+                    .and_then(|r| self.p.get(&r.4))
+                    .map(|b| {
+                        if b.kind == "reply" {
+                            render(&b.text, &self.p, &self.id)
+                        } else {
+                            format!("{}  {}", b.hint, b.text)
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{} / {}     ЛКМ выполнить     ПКМ проверить     F7 панель",
+                            self.page + 1,
+                            pages
+                        )
+                    });
+                label(
+                    dc,
+                    12,
+                    258,
+                    486,
+                    46,
+                    &preview,
+                    GRAY,
+                    15,
+                    false,
+                    DT_WORDBREAK,
+                );
+                let group = self
+                    .p
+                    .quick
+                    .groups
+                    .get(self.group)
+                    .map(|g| g.title.as_str())
+                    .unwrap_or("Группы");
+                for (l, w, c) in [
+                    (9, 42, "‹"),
+                    (54, 44, "›"),
+                    (105, 161, group),
+                    (273, 78, "ID"),
+                    (355, 78, "Таймер"),
+                    (438, 63, "Поиск"),
+                ] {
+                    fill(dc, l, 309, w, 33, 0x243044);
+                    label(
+                        dc,
+                        l,
+                        309,
+                        w,
+                        33,
+                        if l == 273 && !self.id.is_empty() {
+                            &self.id
+                        } else {
+                            c
+                        },
+                        ac,
+                        14,
+                        true,
+                        MID,
+                    )
+                }
+            }
+        }
+        let (w, h) = (
+            (PANEL_W as f32 * self.scale) as i32,
+            (hh as f32 * self.scale) as i32,
+        );
+        StretchBlt(
+            self.screen.dc,
+            0,
+            0,
+            w,
+            h,
+            self.board.dc,
+            0,
+            0,
+            PANEL_W,
+            hh,
+            SRCCOPY,
+        );
+        SetLayeredWindowAttributes(
+            self.h,
+            0,
+            (self.p.quick.opacity.clamp(30, 100) * 255 / 100) as u8,
+            LWA_ALPHA,
+        );
+        SetWindowPos(
+            self.h,
+            HWND_TOPMOST,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        InvalidateRect(self.h, null(), 0);
+        UpdateWindow(self.h);
+    }
+}
+#[link(name = "user32")]
+extern "system" {
+    #[link_name = "MessageBeep"]
+    fn MessageBeepLocal(k: u32) -> i32;
+}
+pub unsafe fn run(bus: Link, ctx: egui::Context) {
+    let init = RoInitialize(1);
+    let inst = GetModuleHandleW(null());
+    let name = wide("NovaRustOverlay05");
+    let mut wc: WNDCLASSW = zeroed();
+    wc.lpfnWndProc = Some(proc);
+    wc.hInstance = inst;
+    wc.lpszClassName = name.as_ptr();
+    wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+    if RegisterClassW(&wc) == 0 {
+        error("Ошибка регистрации игрового окна");
+        return;
+    }
+    let (Some(board), Some(screen), Some(reader)) = (
+        Surface::new(PANEL_W, PANEL_H),
+        Surface::new(PANEL_W * 2, PANEL_H * 2),
+        Surface::new(W as _, H as _),
+    ) else {
+        error("Ошибка буфера");
+        return;
+    };
+    let mut dock = {
+        let b = bus.lock().unwrap();
+        POINT {
+            x: b.settings.panel_x,
+            y: b.settings.panel_y,
+        }
+    };
+    if MonitorFromPoint(dock, MONITOR_DEFAULTTONULL).is_null() {
+        dock = POINT { x: 18, y: 85 }
+    }
+    let h = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        name.as_ptr(),
+        wide("Nova Rust HUD").as_ptr(),
+        WS_POPUP,
+        dock.x,
+        dock.y,
+        PANEL_W,
+        PANEL_H,
+        null_mut(),
+        null_mut(),
+        inst,
+        null(),
+    );
+    if h.is_null() {
+        error("Не удалось создать игровое окно");
+        return;
+    }
+    SetWindowLongPtrW(h, GWLP_USERDATA, screen.dc as _);
+    let mut panel = Panel {
+        bus,
+        ctx,
+        h,
+        board,
+        screen,
+        reader,
+        rev: 0,
+        p: Arc::new(Profile::default()),
+        s: Settings::default(),
+        target: None,
+        tab_target: None,
+        gate: Default::default(),
+        admin: false,
+        manual: None,
+        keys: vec![],
+        timer: Default::default(),
+        clock: String::new(),
+        task: None,
+        items: VecDeque::new(),
+        pause: false,
+        issue_at: 0,
+        slot: String::new(),
+        id: String::new(),
+        tab: 0,
+        page: 0,
+        group: 0,
+        ring: false,
+        chat: false,
+        hover: None,
+        origin: None,
+        tiles: vec![],
+        notice: String::new(),
+        until: 0,
+        session: Instant::now(),
+        next: 0,
+        seconds: 1000,
+        dirty: true,
+        prev_mode: 0,
+        scale: 1.,
+        samples: 0,
+        activity: 0,
+        report_total: 0,
+        labels: vec![],
+    };
+    let mut m: MSG = zeroed();
+    if SetTimer(h, 1, 25, None) == 0 {
+        error("Не удалось запустить таймер");
+        return;
+    }
+    while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        match m.message {
+            WM_TIMER => {
+                if !panel.tick() {
+                    break;
+                }
+            }
+            WM_MOUSEWHEEL => panel.change(if ((m.wParam >> 16) as i16) > 0 { -1 } else { 1 }),
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => panel.click(m.message == WM_RBUTTONDOWN),
+            _ => {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+    }
+    KillTimer(h, 1);
+    DestroyWindow(h);
+    if init >= 0 {
+        RoUninitialize();
+    }
+}
