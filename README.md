@@ -17,7 +17,7 @@
 > | Сторонние лицензии | [`docs/ThirdParty.txt`](docs/ThirdParty.txt) |
 >
 > Быстрая сборка: `cargo test --locked --release && cargo build --locked --release`.
-> Готовый `NovaRust.exe` с `WebView2Loader.dll` в git не хранятся. Их место в релизах.
+> Готовый `NovaRust.exe` в git не хранится: его собирает GitHub Actions и выкладывает в [релизы](../../releases). Новый релиз: `git tag rust-v<версия из Cargo.toml> && git push origin --tags`.
 >
 > ---
 

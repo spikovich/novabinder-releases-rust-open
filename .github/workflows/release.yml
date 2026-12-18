@@ -1,0 +1,101 @@
+name: Release
+
+# Сборка Nova Rust под Windows x64 и публикация релиза.
+# Запускается пушем тега вида rust-v0.5.0 (версия должна совпадать с Cargo.toml)
+# или вручную из вкладки Actions (тогда только сборка, без релиза).
+
+on:
+  push:
+    tags:
+      - "rust-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  RUST_TOOLCHAIN: "1.85.1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установить Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          rustup default $env:RUST_TOOLCHAIN
+
+      - name: Кэш cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Проверить версию
+        id: ver
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "rust-v$version") {
+            throw "Тег $env:GITHUB_REF_NAME не совпадает с версией в Cargo.toml ($version)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Тесты
+        run: cargo test --locked --release
+
+      - name: Сборка
+        run: cargo build --locked --release
+
+      - name: Упаковать архив
+        id: pack
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $out = "NovaRust"
+          New-Item -ItemType Directory -Force "$out/docs/screens", "$out/examples" | Out-Null
+          Copy-Item target/release/nova-rust.exe "$out/NovaRust.exe"
+          Copy-Item docs/START.txt "$out/START.txt"
+          Copy-Item docs/STATUS.md, docs/ThirdParty.txt, docs/tests.txt "$out/docs/"
+          Copy-Item docs/screens/nova-rust/*.png "$out/docs/screens/"
+          Copy-Item assets/extra.nrp "$out/examples/extra.nrp"
+          Get-ChildItem $out -Filter *.exe | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii "$out/SHA256.txt"
+          $zip = "NovaRust-$v-Win64.zip"
+          Compress-Archive -Path $out -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "sha=$hash" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.zip }}
+          path: ${{ steps.pack.outputs.zip }}
+
+      - name: Опубликовать релиз
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $notes = @"
+          Nova Rust $v для Windows x64. Независимая экспериментальная сборка по Nova Binder 0.5.19.
+
+          Распакуй архив целиком и запусти ``NovaRust.exe``. Инструкция лежит в ``START.txt`` внутри архива.
+          Ограничения и план проверки описаны в [docs/STATUS.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/STATUS.md).
+
+          > Успешного запуска на Windows и в GTA пока не было. Сохрани оригинальную программу и профили до проверки.
+
+          SHA-256 архива: ``${{ steps.pack.outputs.sha }}``
+          "@
+          gh release create "$env:GITHUB_REF_NAME" "${{ steps.pack.outputs.zip }}" `
+            --title "Nova Rust $v" --notes $notes
