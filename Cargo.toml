@@ -19,7 +19,7 @@ chrono = "0.4"
 zip = {version="2.4",default-features=false,features=["deflate"]}
 [target.'cfg(windows)'.dependencies]
 eframe = {version="=0.31.1",default-features=false,features=["default_fonts","glow"]}
-windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_System_DataExchange","Win32_System_Memory","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_SystemInformation","Win32_UI_HiDpi","Win32_System_Threading","Win32_UI_Shell","Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_System_LibraryLoader","Win32_System_DataExchange","Win32_System_Memory","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_SystemInformation","Win32_UI_HiDpi","Win32_System_Threading","Win32_System_Diagnostics_ToolHelp","Win32_UI_Shell","Win32_Storage_FileSystem"] }
 windows = {version="0.58.0",features=["Media_Ocr","Graphics_Imaging","Foundation","Foundation_Collections","Storage_Streams","Globalization"]}
 ureq = {version="2.12",default-features=false,features=["tls","gzip"]}
 scraper = "0.22"

@@ -599,21 +599,40 @@ impl Desk {
         });
         card(ui, |ui| {
             ui.heading("Связь с игрой");
-            ui.label(&st);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut self.d.settings.enabled, "Биндер включён")
+                    .changed()
+                {
+                    self.sync();
+                }
+                if self.d.settings.enabled {
+                    ui.colored_label(accent(self.d.settings.theme), &st);
+                } else {
+                    ui.colored_label(Col::YELLOW, "Панель и действия отключены");
+                }
+            });
             if !id.is_empty() {
                 ui.label(format!("ID из заголовка   {id}"));
             }
-            ui.label("Открой репорт и наведи курсор на жёлтую часть кнопки «Закрыть обращение». Нажми Ctrl + Alt + F8, не кликая по кнопке.");
-            ui.label("F7 переключает показ панели. Ctrl + F7 возвращает настройки. Ручная привязка без распознавания — Ctrl + Alt + F6.");
+            ui.label("Переключись в GTA V в оконном режиме без рамки. F7 открывает панель даже без репорта. Ctrl + F7 возвращает настройки.");
+            ui.label("Для распознавания репорта наведи курсор на жёлтую часть кнопки «Закрыть обращение» и нажми Ctrl + Alt + F8 без клика.");
             ui.horizontal_wrapped(|ui| {
-                if checkbtn(ui, "Координаты") {
+                if ui
+                    .add_enabled_ui(self.d.settings.enabled, |ui| {
+                        checkbtn(ui, "Показать панель в игре")
+                    })
+                    .inner
+                {
+                    self.req(Request::ResetPos);
+                    self.notice =
+                        "Переключись в игру. Панель появится в левом верхнем углу.".into();
+                }
+                if ui.button("Координаты").clicked() {
                     self.goto(6)
                 }
                 if ui.button("Настроить панель").clicked() {
                     self.goto(5)
-                }
-                if ui.button("Вернуть панель на экран").clicked() {
-                    self.req(Request::ResetPos)
                 }
             });
             ui.checkbox(
@@ -1181,7 +1200,7 @@ impl Desk {
             }
         });
         ui.heading("Горячие клавиши");
-        ui.label("Ctrl + Alt + F8 — привязка. Ctrl + Alt + F6 — вручную без распознавания. Ctrl + Alt + F5 — снять жёлтую вкладку. Ctrl + Alt + I — обновить ID. Ctrl + Alt + M — меню по цифрам под курсором. Ctrl + Alt + Q — поиск.");
+        ui.label("Ctrl + Alt + F8 — метка репорта. Ctrl + Alt + F6 — привязать активное окно вручную. Ctrl + Alt + F5 — снять жёлтую вкладку. Ctrl + Alt + I — обновить ID. Ctrl + Alt + M — меню по цифрам под курсором. Ctrl + Alt + Q — поиск.");
         for (k, name, _) in HOT {
             text(ui, name, p.hotkeys.entry(k.into()).or_default())
         }

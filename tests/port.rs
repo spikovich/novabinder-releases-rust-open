@@ -112,6 +112,46 @@ fn keys() {
     assert_eq!(parse_key("MouseMiddle"), Some(vec![4]))
 }
 #[test]
+fn gta_process_names() {
+    for name in ["GTA5.exe", "gta5.EXE", "GTA5_Enhanced.exe"] {
+        assert!(gta_executable(name));
+    }
+    for name in [
+        "GTAVLauncher.exe",
+        "ragemp_game_ui.exe",
+        "NotGTA5.exe",
+        "GTA5.exe.bak",
+        "NovaRust.exe",
+    ] {
+        assert!(!gta_executable(name));
+    }
+}
+#[test]
+fn manual_bind_does_not_disable_on_modifier_release() {
+    let mut keys = ["Ctrl+Alt+F6", "Ctrl+F6", "F6"].map(|s| (parse_key(s).unwrap(), false));
+    let mut poll = |held: &[u16]| {
+        keys.each_mut()
+            .map(|(key, prev)| hotkey_pressed(key, prev, |vk| held.contains(&vk)))
+    };
+    assert_eq!(poll(&[17, 18, 117]), [true, false, false]);
+    assert_eq!(poll(&[17, 117]), [false; 3]);
+    assert_eq!(poll(&[117]), [false; 3]);
+    assert_eq!(poll(&[]), [false; 3]);
+    assert_eq!(poll(&[117]), [false, false, true]);
+}
+#[test]
+fn panel_stays_on_game_monitor() {
+    let fit = |pos, origin| panel_position(pos, origin, (1920, 1080), (510, 350));
+    assert_eq!(fit((300, 240), (0, 0)), (300, 240));
+    assert_eq!(fit((18, 85), (-1920, 0)), (-1902, 85));
+    assert_eq!(fit((18, 85), (1920, 100)), (1938, 185));
+    assert_eq!(fit((1900, 1060), (0, 0)), (1410, 730));
+    assert_eq!(
+        panel_position((18, 85), (0, 0), (640, 400), (816, 560)),
+        (0, 0)
+    );
+}
+#[test]
 fn coords() {
     for (w, h) in [(1024, 576), (1920, 1080), (2560, 1440), (3840, 2160)] {
         let v = positions(w, h);
@@ -360,7 +400,12 @@ fn standard_groups_follow_replies() {
         .filter(|b| b.kind == "reply")
         .map(|b| b.id.clone())
         .collect();
-    let grouped: Vec<String> = p.quick.groups.iter().flat_map(|g| g.buttons.clone()).collect();
+    let grouped: Vec<String> = p
+        .quick
+        .groups
+        .iter()
+        .flat_map(|g| g.buttons.clone())
+        .collect();
     assert_eq!(grouped, replies);
     assert!(p.quick.groups.iter().all(|g| !g.buttons.is_empty()));
     assert_eq!(p.quick.current, p.quick.groups[0].id);

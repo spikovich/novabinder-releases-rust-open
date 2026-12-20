@@ -48,7 +48,7 @@ impl Bus {
             settings: Settings::default(),
             events: vec![],
             req: vec![],
-            status: "Для привязки нажми Ctrl + Alt + F8 в игре".into(),
+            status: "Ищу GTA V…".into(),
             timer: "".into(),
             id: "".into(),
             count: 0,
@@ -114,6 +114,18 @@ impl Timer {
         (format!("{}  {:02}:{:02}", c.label, s / 60, s % 60), fire)
     }
 }
+/// Trigger only on the main key's down edge. Releasing Ctrl/Alt before F6
+/// must not turn a manual attachment into a second, plain F6 (disable).
+pub fn hotkey_pressed(keys: &[u16], was_down: &mut bool, down: impl Fn(u16) -> bool) -> bool {
+    let Some(&key) = keys.iter().find(|k| !(16..=18).contains(*k)) else {
+        return false;
+    };
+    let pressed = down(key);
+    let fresh = pressed && !*was_down;
+    *was_down = pressed;
+    fresh && (16..=18).all(|m| keys.contains(&m) == down(m))
+}
+
 pub fn parse_key(s: &str) -> Option<Vec<u16>> {
     let mut codes = vec![];
     for token in s.split('+') {

@@ -194,6 +194,33 @@ pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, 
     }
     Ok(out)
 }
+pub fn gta_executable(name: &str) -> bool {
+    name.eq_ignore_ascii_case("GTA5.exe") || name.eq_ignore_ascii_case("GTA5_Enhanced.exe")
+}
+
+/// Saved positions are desktop coordinates. Keep the whole panel on the
+/// game's monitor even after switching monitors or changing resolution.
+pub fn panel_position(
+    saved: (i32, i32),
+    origin: (i32, i32),
+    game: (i32, i32),
+    panel: (i32, i32),
+) -> (i32, i32) {
+    fn fit(pos: i32, start: i32, size: i32, extent: i32, default: i32) -> i32 {
+        let offset = pos.saturating_sub(start);
+        let offset = if (0..size).contains(&offset) {
+            offset
+        } else {
+            default
+        };
+        start + offset.min((size - extent).max(0))
+    }
+    (
+        fit(saved.0, origin.0, game.0, panel.0, 18),
+        fit(saved.1, origin.1, game.1, panel.1, 85),
+    )
+}
+
 pub const W: usize = 64;
 pub const H: usize = 18;
 pub const N: usize = W * H;

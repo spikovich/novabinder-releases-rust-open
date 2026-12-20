@@ -7,7 +7,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::{DataExchange::*, LibraryLoader::*, Memory::*},
+    System::{DataExchange::*, Diagnostics::ToolHelp::*, LibraryLoader::*, Memory::*},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 fn wide(s: &str) -> Vec<u16> {
@@ -185,6 +185,63 @@ const MID: u32 = LEFT | DT_CENTER;
 const WHITE: u32 = 0xf0f4fc;
 const GRAY: u32 = 0xa7b5ca;
 const DARK: u32 = 0x141b27;
+
+// RAGE MP can change the window title and class. Match the executable owning
+// the foreground window, without opening the process or reading its memory.
+#[derive(Default)]
+struct GameSearch {
+    next: u64,
+    pids: Vec<u32>,
+    failed: bool,
+}
+impl GameSearch {
+    unsafe fn refresh(&mut self, now: u64) {
+        if now < self.next {
+            return;
+        }
+        self.next = now + 2000;
+        self.pids.clear();
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            self.failed = true;
+            return;
+        }
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as _;
+        let mut ok = Process32FirstW(snapshot, &mut entry);
+        self.failed = ok == 0;
+        while ok != 0 {
+            let name = entry
+                .szExeFile
+                .split(|&c| c == 0)
+                .next()
+                .unwrap_or_default();
+            if gta_executable(&String::from_utf16_lossy(name)) {
+                self.pids.push(entry.th32ProcessID);
+            }
+            ok = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+
+    unsafe fn candidate(&self, window: HWND) -> Option<Target> {
+        if self.pids.is_empty() {
+            return None;
+        }
+        Target::from_window(window).filter(|t| self.pids.contains(&t.pid))
+    }
+
+    fn status(&self) -> &'static str {
+        if self.failed {
+            "Автопоиск недоступен • в игре нажми Ctrl + Alt + F6"
+        } else if self.pids.is_empty() {
+            "Ищу GTA V • для ручной привязки нажми Ctrl + Alt + F6 в игре"
+        } else {
+            "GTA V запущена • переключись в игру для подключения"
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Target {
     window: HWND,
@@ -193,22 +250,47 @@ struct Target {
     top: i32,
     w: i32,
     h: i32,
-    base: Patch,
+    base: Option<Patch>,
 }
 impl Target {
-    unsafe fn active(&self) -> bool {
+    unsafe fn from_window(window: HWND) -> Option<Self> {
         let mut pid = 0;
-        GetForegroundWindow() == self.window
-            && GetWindowThreadProcessId(self.window, &mut pid) != 0
-            && pid == self.pid
+        if window.is_null()
+            || GetWindowThreadProcessId(window, &mut pid) == 0
+            || pid == std::process::id()
+            || IsWindowVisible(window) == 0
+            || IsIconic(window) != 0
+        {
+            return None;
+        }
+        let r = rect(window);
+        if r.right < 640 || r.bottom < 400 {
+            return None;
+        }
+        Some(Self {
+            window,
+            pid,
+            left: 0,
+            top: 0,
+            w: r.right,
+            h: r.bottom,
+            base: None,
+        })
+    }
+    unsafe fn alive(&self) -> bool {
+        let mut pid = 0;
+        GetWindowThreadProcessId(self.window, &mut pid) != 0 && pid == self.pid
+    }
+    unsafe fn active(&self) -> bool {
+        GetForegroundWindow() == self.window && self.alive()
     }
     unsafe fn test(&self, reader: &Surface) -> Signal {
         if !self.active() {
             return Signal::Background;
         }
-        if !valid_patch(&self.base) {
+        let Some(base) = &self.base else {
             return Signal::Missing;
-        }
+        };
         let mut r: RECT = zeroed();
         if GetClientRect(self.window, &mut r) == 0 || r.right != self.w || r.bottom != self.h {
             return Signal::Missing;
@@ -232,7 +314,7 @@ impl Target {
         }
         if reader
             .grab(p.x, p.y)
-            .is_some_and(|pic| matches_patch(&self.base, &pic))
+            .is_some_and(|pic| matches_patch(base, &pic))
         {
             Signal::Match
         } else {
@@ -305,9 +387,6 @@ unsafe fn focus_editor() {
 unsafe fn down(k: u16) -> bool {
     GetAsyncKeyState(k as _) < 0
 }
-unsafe fn held(k: &[u16]) -> bool {
-    !k.is_empty() && (16..=18).all(|m| k.contains(&m) == down(m)) && k.iter().all(|i| down(*i))
-}
 unsafe fn pos() -> POINT {
     let mut p = zeroed();
     GetCursorPos(&mut p);
@@ -328,39 +407,31 @@ unsafe fn absolute(h: HWND, x: i32, y: i32) -> POINT {
     ClientToScreen(h, &mut pt);
     pt
 }
-unsafe fn bind(reader: &Surface, own: HWND, force: bool) -> Result<Target, String> {
-    let w = GetForegroundWindow();
-    let mut pid = 0;
-    let r = rect(w);
-    if w.is_null()
-        || w == own
-        || GetWindowThreadProcessId(w, &mut pid) == 0
-        || pid == std::process::id()
-        || r.right < 640
-        || r.bottom < 400
-    {
-        return Err("Открой окно игры и повтори".into());
+unsafe fn bind(reader: &Surface, force: bool) -> Result<Target, String> {
+    let mut t = Target::from_window(GetForegroundWindow()).ok_or("Открой окно игры и повтори")?;
+    // A window-only binding needs neither a visible cursor nor a screen capture.
+    if force {
+        return Ok(t);
     }
-    let p = inside(w);
-    let left = p.x - W as i32 / 2;
-    let top = p.y - H as i32 / 2;
-    let pt = absolute(w, left, top);
-    if left < 0 || top < 0 || left + W as i32 > r.right || top + H as i32 > r.bottom {
+    let mut p: POINT = zeroed();
+    if GetCursorPos(&mut p) == 0
+        || GetAncestor(WindowFromPoint(p), GA_ROOT) != t.window
+        || ScreenToClient(t.window, &mut p) == 0
+    {
+        return Err("Покажи кнопку в игре и убери с неё другие окна".into());
+    }
+    t.left = p.x - W as i32 / 2;
+    t.top = p.y - H as i32 / 2;
+    if t.left < 0 || t.top < 0 || t.left + W as i32 > t.w || t.top + H as i32 > t.h {
         return Err("Наведи на кнопку внутри окна".into());
     }
+    let pt = absolute(t.window, t.left, t.top);
     let base = reader.grab(pt.x, pt.y).ok_or("Ошибка снимка")?;
-    if !force && !valid_patch(&base) {
+    if !valid_patch(&base) || !t.active() {
         return Err("Наведи на жёлтую часть кнопки и повтори Ctrl + Alt + F8".into());
     }
-    Ok(Target {
-        window: w,
-        pid,
-        left,
-        top,
-        w: r.right,
-        h: r.bottom,
-        base: if force { [0; N] } else { base },
-    })
+    t.base = Some(base);
+    Ok(t)
 }
 unsafe fn locate(t: &Target, p: &Profile, key: &str) -> Result<POINT, String> {
     let r = rect(t.window);
@@ -732,11 +803,13 @@ struct Panel {
     rev: u64,
     p: Arc<Profile>,
     s: Settings,
+    search: GameSearch,
     target: Option<Target>,
     tab_target: Option<Target>,
     admin: bool,
     gate: Gate,
     manual: Option<bool>,
+    reset_position: bool,
     keys: Vec<(String, Vec<u16>, bool)>,
     timer: Timer,
     clock: String,
@@ -917,7 +990,7 @@ impl Panel {
             self.pause = false;
             self.flash("Очередь • пауза Ctrl+F10")
         } else {
-            self.log("Сначала привяжи окно")
+            self.log("Сначала переключись в GTA V или привяжи окно через Ctrl + Alt + F6")
         }
     }
     unsafe fn request(&mut self, r: Request) {
@@ -933,7 +1006,7 @@ impl Panel {
                     task.due = self.now() + 350;
                     self.task = Some(task);
                 } else {
-                    self.log("Сначала привяжи игру через Ctrl + Alt + F8")
+                    self.log("Сначала переключись в GTA V или привяжи окно через Ctrl + Alt + F6")
                 }
             }
             Request::Pick(k) => {
@@ -965,47 +1038,82 @@ impl Panel {
                 })
             }
             Request::ResetPos => {
-                emit(&self.bus, Event::Dock(16, 75));
-                SetWindowPos(
-                    self.h,
-                    HWND_TOPMOST,
-                    16,
-                    75,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                self.reset_position = true;
                 self.manual = Some(true);
+                self.dirty = true;
             }
             Request::Refresh => self.dirty = true,
         }
     }
+    unsafe fn attach(&mut self, t: Target, manual: Option<bool>, message: &str) {
+        // Never carry an in-flight action, queued commands or a player's ID
+        // over to a newly selected window.
+        if self.task.is_some() || !self.items.is_empty() {
+            self.stop();
+        }
+        if self.ring {
+            self.close_ring();
+        }
+        self.target = Some(t);
+        self.tab_target = None;
+        self.admin = false;
+        self.chat = false;
+        self.tab = 0;
+        self.page = 0;
+        self.id_to(String::new());
+        self.gate = Gate::default();
+        self.gate.hold = Some(self.s.hold.min(2000));
+        if t.base.is_some() {
+            self.gate.sample(self.now(), Signal::Match);
+        }
+        self.manual = manual;
+        self.samples = 0;
+        self.next = 0;
+        self.log(message);
+    }
+
+    unsafe fn update_target(&mut self, now: u64) {
+        if let Some(t) = &self.target {
+            if t.alive() {
+                return;
+            }
+            if self.task.is_some() || !self.items.is_empty() {
+                self.stop();
+            }
+            self.target = None;
+            self.tab_target = None;
+            self.manual = None;
+            self.slot.clear();
+            self.id_to(String::new());
+            self.search.next = 0;
+            self.next = 0;
+            self.log("Окно игры закрыто. Ищу GTA V…");
+        }
+        self.search.refresh(now);
+        if let Some(t) = self.search.candidate(GetForegroundWindow()) {
+            self.attach(t, self.manual, "GTA V подключена • F7 — панель");
+        }
+    }
+
     unsafe fn action(&mut self, k: &str) {
         self.dirty = true;
-        let now = self.now();
         if matches!(k, "bind" | "tab" | "force") {
-            match bind(&self.reader, self.h, k == "force") {
+            match bind(&self.reader, k == "force") {
                 Ok(t) if k == "tab" => {
-                    if self.target.is_some_and(|x| x.window == t.window) {
+                    if self
+                        .target
+                        .is_some_and(|x| x.window == t.window && x.pid == t.pid)
+                    {
                         self.tab_target = Some(t);
                         self.flash("Метка вкладки записана");
                     } else {
-                        self.log("Сначала Ctrl+Alt+F8")
+                        self.log("Сначала привяжи окно игры")
                     }
                 }
-                Ok(t) => {
-                    self.target = Some(t);
-                    self.tab_target = None;
-                    self.admin = false;
-                    self.chat = false;
-                    self.id_to(String::new());
-                    self.gate = Gate::default();
-                    self.gate.hold = Some(self.s.hold);
-                    self.gate.sample(now, Signal::Match);
-                    self.manual = if k == "force" { Some(true) } else { None };
-                    self.next = 0;
-                    self.log("Окно привязано. F7 — показать панель");
+                Ok(t) if k == "force" => {
+                    self.attach(t, Some(true), "Окно привязано вручную • F7 — панель")
                 }
+                Ok(t) => self.attach(t, None, "Метка репорта записана • F7 — панель"),
                 Err(e) => {
                     self.log(&e);
                     error(&e)
@@ -1227,14 +1335,9 @@ impl Panel {
             std::mem::take(&mut b.req)
         };
         self.refresh();
+        self.update_target(now);
         for r in req {
             self.request(r)
-        }
-        if self.target.is_some_and(|t| IsWindow(t.window) == 0) {
-            self.stop();
-            self.target = None;
-            self.manual = None;
-            self.log("Игра закрыта. Нужна новая привязка.")
         }
         let active = self.target.is_some_and(|t| t.active());
         let mut pressed = vec![];
@@ -1243,11 +1346,9 @@ impl Panel {
                 *was = true;
                 continue;
             }
-            let n = held(key);
-            if n && !*was {
+            if hotkey_pressed(key, was, |key| down(key)) {
                 pressed.push(k.clone())
             }
-            *was = n
         }
         for k in pressed {
             self.action(&k)
@@ -1258,7 +1359,7 @@ impl Panel {
         self.progress(now);
         if now >= self.next {
             self.next = now + 120;
-            let mut status = "Ожидание привязки • Ctrl + Alt + F8";
+            let mut status = self.search.status();
             let before = self.gate.state;
             let sig = if let Some(t) = self.target {
                 if !t.active() {
@@ -1269,7 +1370,7 @@ impl Panel {
                     if self.ring {
                         self.close_ring()
                     }
-                    status = "Игра в фоне";
+                    status = "Окно подключено • игра в фоне";
                     Signal::Background
                 } else {
                     self.admin = self
@@ -1278,6 +1379,9 @@ impl Panel {
                     if self.task.is_some() {
                         status = "Выполняется действие";
                         Signal::Busy
+                    } else if t.base.is_none() {
+                        status = "Игра активна • F7 — панель";
+                        Signal::Missing
                     } else {
                         self.samples += 1;
                         let x = t.test(&self.reader);
@@ -1327,13 +1431,19 @@ impl Panel {
                     }
                 }
             }
+            let mut info = status.to_owned();
+            if let Some(t) = &self.target {
+                if t.base.is_some() {
+                    info.push_str(&format!(" • Проверок репорта: {}", self.samples));
+                } else {
+                    info.push_str(" • Метка репорта не задана");
+                }
+            }
+            if !self.items.is_empty() {
+                info.push_str(&format!(" • В очереди: {}", self.items.len()));
+            }
             let mut bus = self.bus.lock().unwrap();
-            bus.status = format!(
-                "{}    •    Проверок {}    •    В очереди {}",
-                status,
-                self.samples,
-                self.items.len()
-            );
+            bus.status = info;
             bus.timer = self.clock.clone();
         }
         if self.until > 0 && now >= self.until {
@@ -1374,10 +1484,57 @@ impl Panel {
             }
         }
         if mode != 0 && self.dirty {
+            if !self.ring {
+                self.fit_panel();
+            }
             self.draw(mode);
             self.dirty = false;
         }
         true
+    }
+    unsafe fn fit_panel(&mut self) {
+        let Some(t) = &self.target else { return };
+        let r = rect(t.window);
+        let mut origin: POINT = zeroed();
+        let mut current: RECT = zeroed();
+        if r.right <= 0
+            || r.bottom <= 0
+            || ClientToScreen(t.window, &mut origin) == 0
+            || GetWindowRect(self.h, &mut current) == 0
+        {
+            return;
+        }
+        let saved = if self.reset_position {
+            (origin.x + 18, origin.y + 85)
+        } else {
+            (current.left, current.top)
+        };
+        let (x, y) = panel_position(
+            saved,
+            (origin.x, origin.y),
+            (r.right, r.bottom),
+            (
+                (PANEL_W as f32 * self.scale) as i32,
+                (PANEL_H as f32 * self.scale) as i32,
+            ),
+        );
+        if (x, y) != (current.left, current.top)
+            && SetWindowPos(
+                self.h,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            ) == 0
+        {
+            return;
+        }
+        if self.reset_position {
+            self.reset_position = false;
+            emit(&self.bus, Event::Dock(x, y));
+        }
     }
     unsafe fn mouse(&self) -> (i32, i32) {
         let p = inside(self.h);
@@ -1789,11 +1946,13 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
         rev: 0,
         p: Arc::new(Profile::default()),
         s: Settings::default(),
+        search: GameSearch::default(),
         target: None,
         tab_target: None,
         gate: Default::default(),
         admin: false,
         manual: None,
+        reset_position: false,
         keys: vec![],
         timer: Default::default(),
         clock: String::new(),
@@ -1848,5 +2007,29 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
     DestroyWindow(h);
     if init >= 0 {
         RoUninitialize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "set NOVA_TEST_GTA_HWND to the decimal handle of a running GTA V window"]
+    fn detect_running_gta() {
+        let hwnd = std::env::var("NOVA_TEST_GTA_HWND")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap() as HWND;
+        let mut search = GameSearch::default();
+        unsafe {
+            search.refresh(0);
+            assert!(!search.failed);
+            assert!(search.candidate(null_mut()).is_none());
+            let game = search.candidate(hwnd).expect("GTA window not found");
+            assert!(game.alive());
+            assert!(game.base.is_none());
+            println!("GTA V: {} × {}, active: {}", game.w, game.h, game.active());
+        }
     }
 }

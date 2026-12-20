@@ -23,6 +23,16 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 
 Тесты модели работают на Linux. Для программной отрисовки экранов выполни в каталоге проекта `cargo run --release --locked --example inspect`. Будут созданы файлы page0.ppm … page14.ppm. Для запуска основного приложения нужна Windows.
 
+Для проверки обнаружения уже запущенной GTA V оставь окно развёрнутым и выполни в PowerShell:
+
+```powershell
+$game = Get-Process -Name GTA5,GTA5_Enhanced -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
+$env:NOVA_TEST_GTA_HWND = $game.MainWindowHandle.ToString()
+cargo test --locked --release --lib detect_running_gta -- --ignored --nocapture
+```
+
+Этот тест проверяет поиск процесса и окна без смены фокуса, снимков экрана и ввода. Для проверки самого оверлея используй раздел «Связь с игрой» и инструкцию в `START.txt`.
+
 ## Как расширять
 
 | Модуль | Назначение |
