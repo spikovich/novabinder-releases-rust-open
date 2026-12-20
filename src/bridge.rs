@@ -4,7 +4,7 @@ pub enum Event {
     Dock(i32, i32),
     Number(String),
     Enabled(bool),
-    Edit(String, String),
+    Edit(String, String, bool),
     Log(String),
     Show(usize),
     Point(String, Point),

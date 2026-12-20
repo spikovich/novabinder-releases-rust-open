@@ -296,18 +296,16 @@ impl Desk {
                     ctx.send_viewport_cmd(e::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(e::ViewportCommand::Focus);
                 }
-                Event::Edit(id, num) => {
-                    self.prompt = self.d.p().get(&id).cloned();
+                Event::Edit(id, num, chat_open) => {
+                    self.prompt = self
+                        .d
+                        .p()
+                        .get(&id)
+                        .cloned()
+                        .map(|b| crate::prompt::Prompt::new(b, &num, chat_open).button);
                     self.id = num;
+                    self.already_open = chat_open;
                     self.preview.clear();
-                    if let Some(b) = &mut self.prompt {
-                        for p in &mut b.params {
-                            if p.kind == "id" && !self.id.is_empty() {
-                                p.value = self.id.clone();
-                                break;
-                            }
-                        }
-                    }
                     ctx.send_viewport_cmd(e::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(e::ViewportCommand::Focus);
                 }
@@ -1165,6 +1163,13 @@ impl Desk {
             }
             ui.checkbox(&mut s.confirm, "Запрашивать подтверждение команд");
             text(ui, "Клавиша чата", &mut s.chat_key);
+            ui.checkbox(
+                &mut s.autocomplete,
+                "Подсказывать команды после / в игровом чате",
+            );
+            if s.autocomplete {
+                ui.small("Выбор — стрелками вверх и вниз или колесом. Tab или ЛКМ — дописать без отправки.");
+            }
             ui.add(e::Slider::new(&mut s.chat_ms, 50..=1200).text("Открытие чата, мс"));
             ui.add(e::Slider::new(&mut s.hold, 0..=1800).text("Удержание панели, мс"));
         });
@@ -1864,6 +1869,8 @@ impl Desk {
                 self.req(Request::Run(b.title, ops, count));
             } else if open && !cancel && !ctx.input(|i| i.key_pressed(e::Key::Escape)) {
                 self.prompt = Some(b)
+            } else {
+                self.already_open = false;
             }
         }
     }

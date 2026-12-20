@@ -1,4 +1,6 @@
-use nova_rust::{bridge::*, desk::*, engine::*, model::*, storage::*};
+use nova_rust::{
+    bridge::*, completion::Completion, desk::*, engine::*, model::*, prompt::Prompt, storage::*,
+};
 use std::fs;
 fn root() -> std::path::PathBuf {
     std::env::temp_dir().join(uid())
@@ -12,6 +14,92 @@ fn catalog() {
     for b in &p.buttons {
         assert!(p.get(&b.id).is_some());
     }
+}
+fn complete(p: &Profile, text: &str) -> Completion {
+    let mut list = Completion::default();
+    for ch in text.chars() {
+        assert!(list.input(ch, p));
+    }
+    list
+}
+#[test]
+fn completions_follow_profile_without_duplicates() {
+    let mut p = Profile::standard();
+    assert_eq!(complete(&p, "/").matches().len(), 68);
+    p.buttons.push(Button {
+        text: "/test_42".into(),
+        kind: "command".into(),
+        ..Default::default()
+    });
+    let mut c = complete(&p, "/TeSt_4");
+    assert_eq!(c.accept(0).as_deref(), Some("2"));
+    assert!(c.accept(0).is_none());
+    assert!(serde_json::from_str::<Settings>("{}").unwrap().autocomplete);
+}
+#[test]
+fn completion_appends_only_missing_part() {
+    let p = Profile::standard();
+    let mut c = complete(&p, "/go");
+    assert_eq!(
+        c.matches()
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["/goto", "/gotoveh"]
+    );
+    assert_eq!(c.accept(0).as_deref(), Some("to "));
+    assert_eq!(c.syntax(), Some("/goto [ID игрока]"));
+    assert!(c.matches().is_empty());
+    assert!(!c.input('2', &p));
+    let mut c = complete(&p, "/admin");
+    assert_eq!(c.matches()[0].name, "/admin");
+    assert_eq!(c.accept(0).as_deref(), Some(""));
+}
+#[test]
+fn completion_typo_and_selection() {
+    let p = Profile::standard();
+    let mut c = complete(&p, "/goxx");
+    assert!(c.matches().is_empty());
+    assert!(c.accept(0).is_none());
+    assert!(c.input('\u{8}', &p) && c.input('\u{8}', &p));
+    c.step(-1);
+    assert_eq!(c.selected(), 1);
+    c.step(1);
+    assert_eq!(c.selected(), 0);
+    assert_eq!(c.accept(1).as_deref(), Some("toveh "));
+    let mut c = complete(&p, "/");
+    c.step(6);
+    assert_eq!(c.first(), 5);
+    assert!(c.input('\u{8}', &p));
+    assert!(!c.visible());
+}
+#[test]
+fn completion_stops_before_messages_and_arguments() {
+    let p = Profile::standard();
+    let mut c = Completion::default();
+    assert!(!c.input('п', &p));
+    assert!(!c.visible());
+    let mut c = complete(&p, "/mute ");
+    assert_eq!(c.syntax(), Some("/mute [ID игрока] [Минуты] [Причина]"));
+    assert!(!c.input('7', &p));
+    assert!(c.accept(0).is_none());
+    assert!(!complete(&p, "/mu").input(' ', &p));
+}
+#[test]
+fn completion_drops_arguments_and_actions_in_custom_buttons() {
+    let mut p = Profile::default();
+    for text in ["/test 123", "/bad!test", "/go\n/quit", "other"] {
+        p.buttons.push(Button {
+            text: text.into(),
+            kind: "command".into(),
+            send: true,
+            after: vec![Button::default()],
+            ..Default::default()
+        });
+    }
+    assert_eq!(complete(&p, "/t").accept(0).as_deref(), Some("est "));
+    assert!(complete(&p, "/b").matches().is_empty());
+    assert!(complete(&p, "/go").matches().is_empty());
 }
 #[test]
 fn all_commands() {
@@ -357,6 +445,83 @@ fn existing_chat() {
     assert!(a.contains(&Op::Key("Ctrl+A".into())));
     let b = planned(b, &p, &s, "", false).unwrap();
     assert_eq!(b[0], Op::Key("T".into()));
+}
+#[test]
+fn panel_confirmation_respects_settings() {
+    let p = Profile::standard();
+    let mut s = Settings::default();
+    let admin = p.get("c_admin").unwrap();
+    assert!(Prompt::needed(admin, &s, ""));
+    let f = Prompt::new(admin.clone(), "", false);
+    assert_eq!(f.fields(), 0);
+    assert!(f.draft(&p, &s).is_none());
+    assert!(!f.plan(&p, &s).unwrap().contains(&Op::Enter));
+    s.send = true;
+    assert_eq!(f.plan(&p, &s).unwrap().last(), Some(&Op::Enter));
+    s.confirm = false;
+    assert!(!Prompt::needed(admin, &s, ""));
+    assert!(Prompt::needed(p.get("c_goto").unwrap(), &s, ""));
+    assert!(!Prompt::needed(p.get("r_taken").unwrap(), &s, ""));
+}
+#[test]
+fn panel_id_is_local_and_checked() {
+    let p = Profile::standard();
+    let s = Settings::default();
+    let mut f = Prompt::new(p.get("c_goto").unwrap().clone(), "234", true);
+    assert_eq!(f.preview(&p), "/goto 234");
+    let ops = f.plan(&p, &s).unwrap();
+    assert!(!ops.contains(&Op::Key("T".into())));
+    assert!(ops.contains(&Op::Text("/goto 234".into(), false)));
+    *f.value() = "1\n/quit".into();
+    assert!(f.plan(&p, &s).is_err());
+    assert!(f.draft(&p, &s).is_none());
+    assert!(p.get("c_goto").unwrap().params[0].value.is_empty());
+    let vehicle = Prompt::new(p.get("c_getveh").unwrap().clone(), "234", false);
+    assert!(vehicle.current().value.is_empty());
+}
+#[test]
+fn incomplete_command_is_only_a_draft() {
+    let p = Profile::standard();
+    let s = Settings {
+        send: true,
+        ..Default::default()
+    };
+    let mut b = p.get("p_mute").unwrap().clone();
+    b.after.push(p.get("act_close").unwrap().clone());
+    let mut f = Prompt::new(b, "45", false);
+    assert_eq!(f.current().label, "Минуты");
+    *f.value() = "10".into();
+    f.select(1);
+    assert_eq!(f.current().label, "Причина");
+    assert!(f.plan(&p, &s).is_err());
+    let draft = f.draft(&p, &s).unwrap();
+    assert_eq!(draft, chat("/mute 45 10 ", &s, &p, false));
+    f.chat_open = true;
+    let draft = f.draft(&p, &s).unwrap();
+    assert!(!draft.contains(&Op::Enter) && !draft.contains(&Op::Key("T".into())));
+    *f.value() = "Флуд".into();
+    assert!(f.draft(&p, &s).is_none());
+    assert!(f.plan(&p, &s).unwrap().contains(&Op::Enter));
+    f.select(-1);
+    f.value().clear();
+    assert!(f.draft(&p, &s).is_none());
+}
+#[test]
+fn panel_uses_validated_id_placeholder() {
+    let p = Profile::standard();
+    let s = Settings::default();
+    let b = Button {
+        text: "Игрок {ID}".into(),
+        ..Default::default()
+    };
+    assert!(Prompt::needed(&b, &s, ""));
+    let mut f = Prompt::new(b, "", false);
+    assert!(f.plan(&p, &s).is_err());
+    f.value().push_str("42");
+    assert!(f
+        .plan(&p, &s)
+        .unwrap()
+        .contains(&Op::Text("Игрок 42".into(), false)));
 }
 #[test]
 fn pack_defuses_nested_after() {

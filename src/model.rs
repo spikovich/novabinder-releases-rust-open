@@ -161,8 +161,14 @@ impl Profile {
             .collect();
         let titles = ["Начало", "Проверка", "Завершение"];
         for (i, title) in titles.iter().enumerate() {
-            let end = if i + 1 == titles.len() { replies.len() } else { (i + 1) * 6 };
-            let ids = replies.get(i * 6..end.min(replies.len())).unwrap_or_default();
+            let end = if i + 1 == titles.len() {
+                replies.len()
+            } else {
+                (i + 1) * 6
+            };
+            let ids = replies
+                .get(i * 6..end.min(replies.len()))
+                .unwrap_or_default();
             if !ids.is_empty() {
                 p.quick.groups.push(Group {
                     title: (*title).into(),
@@ -171,7 +177,12 @@ impl Profile {
                 })
             }
         }
-        p.quick.current = p.quick.groups.first().map(|g| g.id.clone()).unwrap_or_default();
+        p.quick.current = p
+            .quick
+            .groups
+            .first()
+            .map(|g| g.id.clone())
+            .unwrap_or_default();
         p.ring.buttons = [
             "r_taken",
             "r_clarify",
@@ -232,7 +243,7 @@ impl Profile {
 }
 record!(Settings{theme:usize=0,send:bool=false,auto_click:bool=false,chat_key:String="T".into(),chat_ms:u64=200,hold:u64=480,enabled:bool=true,panel_x:i32=18,panel_y:i32=85,
  minutes:u64=5,label:String="Таймер".into(),stopwatch:bool=false,repeat:bool=false,sound:bool=true,issue_ms:u64=1500,login:Vec<Step> =vec![],after_login:String="".into(),
- hud:bool=true,scale:f32=1.0,goal:u32=100,confirm:bool=true});
+ hud:bool=true,scale:f32=1.0,goal:u32=100,confirm:bool=true,autocomplete:bool=true});
 record!(Note {
     title: String = "Новая заметка".into(),
     body: String = "".into(),

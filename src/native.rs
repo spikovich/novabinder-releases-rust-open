@@ -1,4 +1,6 @@
-use crate::{bridge::*, engine::*, model::*};
+mod form;
+mod suggest;
+use crate::{bridge::*, engine::*, model::*, prompt::Prompt};
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -581,6 +583,9 @@ struct Task {
     clip: u32,
     remaining: VecDeque<u16>,
     wait_keys: u64,
+    // Only a request from the settings window may wait for initial focus.
+    focus_until: Option<u64>,
+    chat_after: Option<bool>,
     /// Click in progress: target point and whether the button is already down.
     /// Clicks advance one stage per timer tick instead of sleeping in the window thread.
     press: Option<(POINT, bool)>,
@@ -625,6 +630,8 @@ impl Task {
             clip: 0,
             remaining: VecDeque::new(),
             wait_keys: now + 1100,
+            focus_until: None,
+            chat_after: None,
             press: None,
         }
     }
@@ -636,6 +643,18 @@ impl Task {
         h: HWND,
         reader: &Surface,
     ) -> Result<bool, String> {
+        if let Some(deadline) = self.focus_until {
+            if now >= deadline {
+                return Err("Не удалось вернуть фокус в игру. Ввод отменён.".into());
+            }
+            if !t.active() || IsIconic(t.window) != 0 {
+                return Ok(false);
+            }
+            self.focus_until = None;
+            self.start = pos();
+            self.wait_keys = now + 1100;
+            self.due = now + 150;
+        }
         if !t.active() {
             return Err("Игра потеряла фокус".into());
         }
@@ -814,6 +833,7 @@ struct Panel {
     timer: Timer,
     clock: String,
     task: Option<Task>,
+    prompt: Option<Prompt>,
     items: VecDeque<String>,
     pause: bool,
     issue_at: u64,
@@ -824,6 +844,7 @@ struct Panel {
     group: usize,
     ring: bool,
     chat: bool,
+    completion: Option<suggest::ChatKeys>,
     hover: Option<usize>,
     origin: Option<(i32, i32)>,
     tiles: Vec<(i32, i32, i32, i32, String)>,
@@ -862,6 +883,12 @@ impl Panel {
         }
         if b.rev == self.rev {
             return;
+        }
+        if self.p.id != b.profile.id || self.s.chat_key != b.settings.chat_key {
+            self.chat = false;
+        }
+        if self.p.id != b.profile.id || self.s.send != b.settings.send {
+            self.prompt = None;
         }
         self.p = b.profile.clone();
         self.s = b.settings.clone();
@@ -905,7 +932,12 @@ impl Panel {
         focus_editor()
     }
     unsafe fn trigger(&mut self, id: &str, review: bool) {
-        if !self.s.enabled || self.task.is_some() || !self.items.is_empty() && !self.pause {
+        self.end_completion();
+        if !self.s.enabled
+            || self.task.is_some()
+            || self.prompt.is_some()
+            || !self.items.is_empty() && !self.pause
+        {
             return;
         }
         let Some(t) = self.target else { return };
@@ -919,31 +951,38 @@ impl Panel {
         if !t.active() {
             return;
         }
-        if review
-            || (!b.params.is_empty() && b.params.iter().any(|a| a.ask || a.value.is_empty()))
-            || (self.s.confirm && matches!(b.kind.as_str(), "punish" | "command" | "steps"))
-            || (b.text.contains("{id}") && self.id.is_empty())
-        {
-            emit(&self.bus, Event::Edit(b.id, self.id.clone()));
+        if review {
+            emit(&self.bus, Event::Edit(b.id, self.id.clone(), self.chat));
             self.ctx.request_repaint();
             focus_editor();
             return;
         }
-        let cfg = self.s.clone();
-
-        match planned(&b, &self.p, &cfg, &self.id, self.chat) {
-            Ok(ops) => {
-                self.task = Some(Task::new(
-                    ops,
-                    b.title,
-                    b.count && b.kind == "reply" && b.send && cfg.send,
-                    None,
-                    self.now(),
-                ));
-                self.dirty = true
-            }
+        if Prompt::needed(&b, &self.s, &self.id) {
+            self.until = 0;
+            self.prompt = Some(Prompt::new(b, &self.id, self.chat));
+            self.dirty = true;
+            return;
+        }
+        match planned(&b, &self.p, &self.s, &self.id, self.chat) {
+            Ok(ops) => self.start_button(b, ops),
             Err(x) => self.log(&x),
         }
+    }
+    unsafe fn start_button(&mut self, b: Button, ops: Vec<Op>) {
+        if !self.s.enabled
+            || self.task.is_some()
+            || (!self.items.is_empty() && !self.pause)
+            || !self.target.as_ref().is_some_and(|t| t.active())
+        {
+            return;
+        }
+        let count = b.count && b.kind == "reply" && b.send && self.s.send;
+        let chat = matches!(b.kind.as_str(), "command" | "punish" | "chat");
+        let open = !ops.contains(&Op::Enter);
+        let mut task = Task::new(ops, b.title, count, None, self.now());
+        task.chat_after = chat.then_some(open);
+        self.task = Some(task);
+        self.dirty = true;
     }
     fn id_to(&mut self, v: String) {
         self.id = v.clone();
@@ -964,9 +1003,14 @@ impl Panel {
         }
     }
     unsafe fn stop(&mut self) {
+        self.end_completion();
+        self.prompt = None;
         if let Some(mut t) = self.task.take() {
             t.release();
-            if self.p.behavior.return_cursor && self.target.is_some_and(|t| t.active()) {
+            if t.focus_until.is_none()
+                && self.p.behavior.return_cursor
+                && self.target.is_some_and(|t| t.active())
+            {
                 SetCursorPos(t.start.x, t.start.y);
             }
         }
@@ -979,7 +1023,7 @@ impl Panel {
             self.log("Проверь очередь, включение и Enter");
             return;
         }
-        if self.task.is_some() || !self.items.is_empty() {
+        if self.task.is_some() || self.prompt.is_some() || !self.items.is_empty() {
             self.flash("Очередь уже запущена");
             return;
         }
@@ -996,14 +1040,21 @@ impl Panel {
     unsafe fn request(&mut self, r: Request) {
         match r {
             Request::Run(title, ops, count) => {
-                if self.task.is_some() || !self.s.enabled || !self.items.is_empty() {
+                if self.task.is_some()
+                    || self.prompt.is_some()
+                    || !self.s.enabled
+                    || !self.items.is_empty()
+                {
                     self.log("Биндер занят или выключен");
                     return;
                 }
                 if let Some(t) = self.target {
+                    if IsIconic(t.window) != 0 {
+                        ShowWindowAsync(t.window, SW_RESTORE);
+                    }
                     SetForegroundWindow(t.window);
                     let mut task = Task::new(ops, title, count, None, self.now());
-                    task.due = self.now() + 350;
+                    task.focus_until = Some(self.now() + 3000);
                     self.task = Some(task);
                 } else {
                     self.log("Сначала переключись в GTA V или привяжи окно через Ctrl + Alt + F6")
@@ -1046,6 +1097,7 @@ impl Panel {
         }
     }
     unsafe fn attach(&mut self, t: Target, manual: Option<bool>, message: &str) {
+        self.end_completion();
         // Never carry an in-flight action, queued commands or a player's ID
         // over to a newly selected window.
         if self.task.is_some() || !self.items.is_empty() {
@@ -1055,6 +1107,7 @@ impl Panel {
             self.close_ring();
         }
         self.target = Some(t);
+        self.prompt = None;
         self.tab_target = None;
         self.admin = false;
         self.chat = false;
@@ -1081,6 +1134,7 @@ impl Panel {
                 self.stop();
             }
             self.target = None;
+            self.prompt = None;
             self.tab_target = None;
             self.manual = None;
             self.slot.clear();
@@ -1097,6 +1151,15 @@ impl Panel {
 
     unsafe fn action(&mut self, k: &str) {
         self.dirty = true;
+        if self.prompt.is_some() {
+            match k {
+                "escape" | "enter" | "popup" | "stop" | "toggle" | "settings" => self.prompt = None,
+                _ => return,
+            }
+            if k == "popup" {
+                return;
+            }
+        }
         if matches!(k, "bind" | "tab" | "force") {
             match bind(&self.reader, k == "force") {
                 Ok(t) if k == "tab" => {
@@ -1171,6 +1234,7 @@ impl Panel {
                     self.ctx.request_repaint();
                 }
             }
+            "popup" if self.prev_mode == 3 => self.end_completion(),
             "popup" => self.manual = Some(self.prev_mode != 2),
             "ocr" => self.ocr(),
             "num" => {
@@ -1211,7 +1275,8 @@ impl Panel {
                 if self.task.is_none() && !self.chat && self.gate.state == State::Hidden {
                     self.chat = true;
                     self.tab = 3;
-                    self.page = 0
+                    self.page = 0;
+                    self.begin_completion();
                 }
             }
             "enter" | "escape" => {
@@ -1248,19 +1313,21 @@ impl Panel {
             ));
         }
         let Some(task) = &mut self.task else { return };
-        if now < task.due && task.due - now <= 350 && task.ops.len() > 0 {
-            return;
-        }
         let result = task.run(now, &t, &self.p, self.h, &self.reader);
         if matches!(result, Ok(false)) {
             return;
         }
         let mut x = self.task.take().unwrap();
         x.release();
-        if self.p.behavior.return_cursor && t.active() {
+        if x.focus_until.is_none() && self.p.behavior.return_cursor && t.active() {
             SetCursorPos(x.start.x, x.start.y);
         }
         let ok = result.is_ok();
+        if ok {
+            if let Some(open) = x.chat_after {
+                self.chat = open;
+            }
+        }
         let msg = match result {
             Ok(_) => format!("Готово  •  {}", x.title),
             Err(e) => format!("{}  •  {e}", x.title),
@@ -1336,6 +1403,15 @@ impl Panel {
         };
         self.refresh();
         self.update_target(now);
+        if !self.s.enabled || !self.target.as_ref().is_some_and(|t| t.active()) {
+            self.prompt = None;
+            self.end_completion();
+            if self.chat {
+                self.chat = false;
+                self.tab = 0;
+                self.dirty = true;
+            }
+        }
         for r in req {
             self.request(r)
         }
@@ -1353,6 +1429,7 @@ impl Panel {
         for k in pressed {
             self.action(&k)
         }
+        self.poll_completion(now);
         if !self.s.enabled && (self.task.is_some() || !self.items.is_empty()) {
             self.stop()
         }
@@ -1363,14 +1440,14 @@ impl Panel {
             let before = self.gate.state;
             let sig = if let Some(t) = self.target {
                 if !t.active() {
-                    if self.chat {
-                        self.tab = 0
-                    }
-                    self.chat = false;
                     if self.ring {
                         self.close_ring()
                     }
-                    status = "Окно подключено • игра в фоне";
+                    status = if self.task.as_ref().is_some_and(|t| t.focus_until.is_some()) {
+                        "Вернись в игру для выполнения • ожидание до 3 секунд"
+                    } else {
+                        "Окно подключено • игра в фоне"
+                    };
                     Signal::Background
                 } else {
                     self.admin = self
@@ -1451,7 +1528,8 @@ impl Panel {
             self.dirty = true
         }
         let reported = self.gate.state != State::Hidden;
-        let full = self.ring
+        let full = self.prompt.is_some()
+            || self.ring
             || self.manual.unwrap_or(match self.p.quick.show.as_str() {
                 "always" => true,
                 "panel" => self.admin || reported,
@@ -1460,6 +1538,8 @@ impl Panel {
             });
         let mode = if !self.target.is_some_and(|t| t.active()) || !self.s.enabled {
             0
+        } else if self.completion.as_ref().is_some_and(|c| c.model.visible()) {
+            3
         } else if full {
             2
         } else if self.s.hud || self.until > 0 {
@@ -1577,6 +1657,18 @@ impl Panel {
         self.p.quick.columns.clamp(1, 4) * 4
     }
     fn change(&mut self, delta: isize) {
+        if self.prev_mode == 3 {
+            if let Some(keys) = &mut self.completion {
+                keys.model.step(delta);
+                self.dirty = true;
+            }
+            return;
+        }
+        if let Some(prompt) = &mut self.prompt {
+            prompt.select(delta);
+            self.dirty = true;
+            return;
+        }
         let pages = self.deck().len().div_ceil(self.per_page()).max(1);
         self.page = ((self.page as isize + delta).rem_euclid(pages as isize)) as usize;
         self.dirty = true
@@ -1585,6 +1677,18 @@ impl Panel {
         let (x, y) = self.mouse();
         self.dirty = true;
         if self.prev_mode == 0 {
+            return;
+        }
+        if self.prev_mode == 3 {
+            if !right {
+                self.click_suggestion(x, y);
+            }
+            return;
+        }
+        if self.prompt.is_some() {
+            if !right {
+                self.prompt_click(x, y);
+            }
             return;
         }
         if self.prev_mode == 1 || !self.ring && y < 40 {
@@ -1646,7 +1750,7 @@ impl Panel {
     unsafe fn draw(&mut self, mode: u8) {
         let dc = self.board.dc;
         let ac = [0x63dbbf, 0x8bb6ff, 0xf6bb5e, 0xc7a0ff, 0xf994a7, 0xb5e070][self.s.theme % 6];
-        let hh = if mode == 1 { 40 } else { PANEL_H };
+        let mut hh = if mode == 1 { 40 } else { PANEL_H };
         fill(dc, 0, 0, PANEL_W, hh, DARK);
         fill(dc, 0, 0, 4, hh, ac);
         let title = if self.until > 0 {
@@ -1688,7 +1792,12 @@ impl Panel {
             MID,
         );
         self.tiles.clear();
-        if mode == 2 {
+        if let Some(keys) = self.completion.as_ref().filter(|_| mode == 3) {
+            fill(dc, 4, 0, PANEL_W - 4, hh, DARK);
+            hh = keys.draw(dc, ac);
+        } else if let Some(prompt) = &self.prompt {
+            self.draw_prompt(prompt, ac);
+        } else if mode == 2 {
             let deck = self.deck();
             let n = self.per_page();
             let cols = self.p.quick.columns.clamp(1, 4);
@@ -1957,6 +2066,7 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
         timer: Default::default(),
         clock: String::new(),
         task: None,
+        prompt: None,
         items: VecDeque::new(),
         pause: false,
         issue_at: 0,
@@ -1967,6 +2077,7 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
         group: 0,
         ring: false,
         chat: false,
+        completion: None,
         hover: None,
         origin: None,
         tiles: vec![],
@@ -2013,6 +2124,38 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_editor_actions_wait_for_initial_focus() {
+        unsafe {
+            let target = Target {
+                window: null_mut(),
+                pid: 0,
+                left: 0,
+                top: 0,
+                w: 1920,
+                h: 1080,
+                base: None,
+            };
+            let reader = Surface::new(W as _, H as _).unwrap();
+            let profile = Profile::default();
+            let mut task = Task::new(vec![Op::Wait(10)], "test".into(), false, None, 0);
+            assert!(task
+                .run(10, &target, &profile, null_mut(), &reader)
+                .is_err());
+            task.focus_until = Some(3000);
+            for now in [350, 1000, 2999] {
+                assert_eq!(
+                    task.run(now, &target, &profile, null_mut(), &reader),
+                    Ok(false)
+                );
+            }
+            assert!(task
+                .run(3000, &target, &profile, null_mut(), &reader)
+                .is_err());
+            assert_eq!(task.ops.len(), 1);
+        }
+    }
 
     #[test]
     #[ignore = "set NOVA_TEST_GTA_HWND to the decimal handle of a running GTA V window"]
