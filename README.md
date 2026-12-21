@@ -1,6 +1,6 @@
 # Nova Binder
 
-> ## Nova Rust 0.5.1
+> ## Nova Rust 0.5.2
 >
 > В этом форке лежит **Nova Rust**: независимый экспериментальный порт Nova Binder 0.5.19 на Rust (egui + WebView2, Windows x64).
 > Перед проверкой сохрани оригинал и профили. Для запуска Rust-версии нужен `NovaRust.exe`.
