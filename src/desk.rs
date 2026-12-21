@@ -1,6 +1,7 @@
 use crate::{
     bridge::*,
     engine,
+    kit::{self, card, icon, pick, primary, text, titled},
     model::*,
     storage::{self, Import},
 };
@@ -25,6 +26,23 @@ pub const PAGES: [&str; 15] = [
     "Статистика",
     "Журнал",
     "Профили",
+];
+const ICONS: [&str; 15] = [
+    icon::HOME,
+    icon::REPLY,
+    icon::ACTION,
+    icon::COMMAND,
+    icon::PUNISH,
+    icon::PANEL,
+    icon::POINT,
+    icon::WORK,
+    icon::LOOK,
+    icon::NOTE,
+    icon::QUEUE,
+    icon::LOGIN,
+    icon::STATS,
+    icon::LOG,
+    icon::USER,
 ];
 /// Hash of the serialized state, streamed straight into the hasher: detects edits made on
 /// any page without allocating a JSON copy of profiles, notes and the log on every input.
@@ -76,46 +94,6 @@ pub struct Desk {
 fn copy(ui: &Ui, s: &str) {
     ui.ctx().copy_text(s.to_string())
 }
-fn text(ui: &mut Ui, label: &str, s: &mut String) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(e::TextEdit::singleline(s).desired_width(295.));
-    });
-}
-fn pick(ui: &mut Ui, key: &mut String, items: &[(&str, &str)]) {
-    e::ComboBox::from_id_salt(ui.next_auto_id())
-        .selected_text(
-            items
-                .iter()
-                .find(|i| i.0 == key)
-                .map(|i| i.1)
-                .unwrap_or(key),
-        )
-        .show_ui(ui, |ui| {
-            for (k, v) in items {
-                ui.selectable_value(key, k.to_string(), *v);
-            }
-        });
-}
-fn checkbtn(ui: &mut Ui, label: &str) -> bool {
-    ui.add(
-        e::Button::new(R::new(label).strong().color(Col::from_rgb(10, 24, 30)))
-            .fill(ui.visuals().selection.bg_fill)
-            .min_size(e::vec2(88., 30.)),
-    )
-    .clicked()
-}
-fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    e::Frame::group(ui.style())
-        .fill(Col::from_rgb(26, 33, 48))
-        .inner_margin(14)
-        .corner_radius(10)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            body(ui)
-        });
-    ui.add_space(10.);
-}
 fn steps(ui: &mut Ui, v: &mut Vec<Step>, points: &[(String, String)]) {
     let mut remove = None;
     let mut up = None;
@@ -140,13 +118,17 @@ fn steps(ui: &mut Ui, v: &mut Vec<Step>, points: &[(String, String)]) {
                     point(ui, &mut x.point, points)
                 }
                 if x.r#type == "key" {
-                    ui.text_edit_singleline(&mut x.key);
+                    ui.add(e::TextEdit::singleline(&mut x.key).margin(e::Margin::symmetric(10, 7)));
                 }
                 if matches!(x.r#type.as_str(), "wait" | "pixel") {
                     ui.add(e::DragValue::new(&mut x.ms).range(0..=60000).suffix(" мс"));
                 }
                 if matches!(x.r#type.as_str(), "paste" | "type" | "pixel") {
-                    ui.add(e::TextEdit::singleline(&mut x.text).hint_text("Текст или #RRGGBB"));
+                    ui.add(
+                        e::TextEdit::singleline(&mut x.text)
+                            .margin(e::Margin::symmetric(10, 7))
+                            .hint_text("Текст или #RRGGBB"),
+                    );
                 }
                 if i > 0 && ui.button("Выше").clicked() {
                     up = Some(i)
@@ -174,6 +156,7 @@ fn point(ui: &mut Ui, key: &mut String, items: &[(String, String)]) {
         .collect();
     pick(ui, key, &refs)
 }
+const NO_CHECK: &str = "Без клика в поле проверка вставки выключена: Enter уйдёт без проверки, что текст попал в поле ответа.";
 fn section(b: &Button) -> usize {
     match b.kind.as_str() {
         "reply" => 1,
@@ -390,23 +373,8 @@ impl Desk {
         self.browser_rect = None;
         ctx.request_repaint_after(Duration::from_millis(300));
         let ac = accent(self.d.settings.theme);
-        let mut v = e::Visuals::dark();
-        v.panel_fill = Col::from_rgb(17, 23, 35);
-        v.window_fill = Col::from_rgb(23, 31, 45);
-        v.selection.bg_fill = ac;
-        v.selection.stroke = e::Stroke::new(1.0_f32, Col::from_rgb(8, 22, 32));
-        v.hyperlink_color = ac;
-        v.widgets.inactive.bg_fill = Col::from_rgb(42, 53, 73);
-        v.widgets.inactive.weak_bg_fill = Col::from_rgb(38, 51, 70);
-        v.widgets.hovered.weak_bg_fill = Col::from_rgb(52, 71, 91);
-        v.widgets.hovered.bg_fill = Col::from_rgb(57, 75, 97);
-        v.override_text_color = Some(Col::from_rgb(222, 231, 247));
-        ctx.set_visuals(v);
-        ctx.style_mut(|s| {
-            s.spacing.button_padding = e::vec2(10., 6.);
-            s.spacing.item_spacing = e::vec2(8., 7.);
-            s.spacing.interact_size.y = 26.;
-        });
+        kit::install(ctx, std::path::Path::new(r"C:\Windows\Fonts"));
+        kit::style(ctx, ac);
         if ctx.input_mut(|i| i.consume_key(e::Modifiers::CTRL, e::Key::K)) {
             self.find = true;
             self.query.clear()
@@ -430,74 +398,79 @@ impl Desk {
             None
         };
         e::SidePanel::left("nav")
-            .exact_width(197.)
+            .exact_width(212.)
             .resizable(false)
-            .frame(
-                e::Frame::new()
-                    .fill(Col::from_rgb(12, 17, 26))
-                    .inner_margin(12),
-            )
+            .show_separator_line(false)
+            .frame(e::Frame::new().fill(kit::SIDE).inner_margin(12))
             .show(ctx, |ui| {
+                ui.add_space(4.);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.label(kit::strong(ui, "Nova", 20.).color(ac));
+                    ui.label(
+                        R::new(env!("CARGO_PKG_VERSION"))
+                            .color(kit::MUTED)
+                            .size(12.),
+                    );
+                });
                 ui.add_space(6.);
-                ui.label(R::new("NOVA   /   RUST").color(ac).strong().size(21.));
-                ui.small("ДЛЯ АДМИНИСТРАТОРОВ    0.5");
-                ui.add_space(12.);
-                if ui
-                    .add_sized([169., 30.], e::Button::new("Поиск         Ctrl + K"))
-                    .clicked()
-                {
+                if kit::item(ui, false, icon::SEARCH, "Поиск", "Ctrl + K").clicked() {
                     self.find = true;
                 }
                 e::ScrollArea::vertical().id_salt("navlist").show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
                     for (i, t) in PAGES.iter().enumerate() {
-                        if [1, 5, 9, 12].contains(&i) {
-                            ui.separator();
+                        if let Some(group) = match i {
+                            1 => Some("Кнопки"),
+                            5 => Some("Настройка"),
+                            9 => Some("Инструменты"),
+                            12 => Some("Данные"),
+                            _ => None,
+                        } {
+                            ui.add_space(8.);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().interact_size.y = 18.;
+                                ui.add_space(10.);
+                                ui.label(R::new(group).color(kit::MUTED).size(12.));
+                            });
                         }
-                        let active = self.page == i;
-                        let b =
-                            e::Button::new(R::new(format!("{:02}    {t}", i + 1)).size(15.).color(
-                                if active {
-                                    ac
-                                } else {
-                                    Col::from_rgb(184, 197, 219)
-                                },
-                            ))
-                            .fill(if active {
-                                Col::from_rgb(34, 52, 66)
-                            } else {
-                                Col::TRANSPARENT
-                            })
-                            .corner_radius(6.);
-                        if ui.add_sized([169., 29.], b).clicked() {
+                        if kit::item(ui, self.page == i, ICONS[i], t, "").clicked() {
                             self.goto(i)
                         }
                     }
                 });
             });
-        e::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    ac,
-                    if self.dirty {
-                        "• Изменено"
-                    } else {
-                        "• Nova Rust"
-                    },
-                );
-                ui.label(&self.notice);
-            });
-        });
-        e::TopBottomPanel::top("head")
+        e::TopBottomPanel::bottom("status")
+            .show_separator_line(false)
             .frame(
                 e::Frame::new()
-                    .inner_margin(14)
-                    .fill(Col::from_rgb(19, 26, 40)),
+                    .fill(kit::SIDE)
+                    .inner_margin(e::Margin::symmetric(24, 4)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading(R::new(PAGES[self.page]).size(25.));
+                    ui.spacing_mut().interact_size.y = 22.;
+                    if self.dirty {
+                        ui.label(R::new("Изменено").color(ac).size(13.));
+                    }
+                    ui.add(
+                        e::Label::new(R::new(&self.notice).color(kit::MUTED).size(13.)).truncate(),
+                    );
+                });
+            });
+        e::TopBottomPanel::top("head")
+            .show_separator_line(false)
+            .frame(e::Frame::new().fill(kit::BG).inner_margin(e::Margin {
+                left: 24,
+                right: 24,
+                top: 16,
+                bottom: 8,
+            }))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(kit::strong(ui, PAGES[self.page], 24.));
                     ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
-                        if checkbtn(ui, "Сохранить") {
+                        if ui.button("Сохранить").on_hover_text("Ctrl + S").clicked() {
                             self.save()
                         }
                         if ui.button("Отменить правки").clicked() {
@@ -509,7 +482,8 @@ impl Desk {
                                 self.goto(0);
                             }
                         }
-                        if ui.button(&self.d.p().name).clicked() {
+                        let name = format!("{}  {}", icon::USER, self.d.p().name);
+                        if ui.button(name).on_hover_text("Профили").clicked() {
                             self.goto(14)
                         }
                     });
@@ -518,12 +492,18 @@ impl Desk {
         e::CentralPanel::default()
             .frame(
                 e::Frame::new()
-                    .inner_margin(20)
-                    .fill(Col::from_rgb(17, 23, 35)),
+                    .inner_margin(e::Margin {
+                        left: 24,
+                        right: 10,
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .fill(kit::BG),
             )
             .show(ctx, |ui| {
                 e::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    // На широком окне строки не растягиваются до нечитаемой длины.
+                    ui.set_width((ui.available_width() - 14.).min(1040.));
                     match self.page {
                         0 => self.dashboard(ui),
                         1..=4 => self.library(ui),
@@ -566,59 +546,24 @@ impl Desk {
         let timer = bus.timer.clone();
         let id = bus.id.clone();
         drop(bus);
+        let goal = self.d.settings.goal;
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Текущая смена");
-                ui.label(chrono::Local::now().format("%d.%m.%Y").to_string());
-            });
-            ui.columns(4, |c| {
-                for (i, (name, n)) in [
-                    ("Ответов", day.replies.to_string()),
-                    ("Действий", day.actions.to_string()),
-                    ("В игре", format!("{} мин", day.seconds / 60)),
-                    ("Ошибок", day.errors.to_string()),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    c[i].label(R::new(n).size(28.).color(accent(self.d.settings.theme)));
-                    c[i].small(*name);
-                }
-            });
-            ui.label(format!(
-                "Дневная цель   {} / {}",
-                day.replies, self.d.settings.goal
-            ));
-            ui.add(
-                e::ProgressBar::new(day.replies as f32 / self.d.settings.goal.max(1) as f32)
-                    .desired_width(ui.available_width())
-                    .desired_height(7.),
-            );
-        });
-        card(ui, |ui| {
-            ui.heading("Связь с игрой");
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut self.d.settings.enabled, "Биндер включён")
-                    .changed()
-                {
-                    self.sync();
-                }
-                if self.d.settings.enabled {
-                    ui.colored_label(accent(self.d.settings.theme), &st);
-                } else {
-                    ui.colored_label(Col::YELLOW, "Панель и действия отключены");
-                }
-            });
-            if !id.is_empty() {
-                ui.label(format!("ID из заголовка   {id}"));
+            let note = if self.d.settings.enabled {
+                st.as_str()
+            } else {
+                "Панель и действия отключены"
+            };
+            if kit::switch(ui, &mut self.d.settings.enabled, "Биндер включён", note).changed()
+            {
+                self.sync();
             }
-            ui.label("Переключись в GTA V в оконном режиме без рамки. F7 открывает панель даже без репорта. Ctrl + F7 возвращает настройки.");
-            ui.label("Для распознавания репорта наведи курсор на жёлтую часть кнопки «Закрыть обращение» и нажми Ctrl + Alt + F8 без клика.");
+            if !id.is_empty() {
+                kit::hint(ui, format!("ID из заголовка   {id}"));
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled_ui(self.d.settings.enabled, |ui| {
-                        checkbtn(ui, "Показать панель в игре")
+                        primary(ui, "Показать панель в игре")
                     })
                     .inner
                 {
@@ -626,76 +571,112 @@ impl Desk {
                     self.notice =
                         "Переключись в игру. Панель появится в левом верхнем углу.".into();
                 }
-                if ui.button("Координаты").clicked() {
-                    self.goto(6)
-                }
                 if ui.button("Настроить панель").clicked() {
                     self.goto(5)
                 }
+                if ui.button("Координаты").clicked() {
+                    self.goto(6)
+                }
             });
-            ui.checkbox(
-                &mut self.d.settings.send,
-                "Отправлять текст через Enter после вставки",
-            );
-            ui.checkbox(
-                &mut self.d.settings.auto_click,
-                "Ставить курсор в поле ответа по координатам",
-            );
-            if self.d.settings.send && !self.d.settings.auto_click {
-                ui.colored_label(
-                    Col::YELLOW,
-                    "Без клика в поле проверка вставки выключена: Enter уйдёт без проверки, что текст попал в поле ответа.",
-                );
+        });
+        ui.columns(4, |c| {
+            for (i, (name, n)) in [
+                ("Ответов за смену", day.replies.to_string()),
+                ("Действий", day.actions.to_string()),
+                ("В игре", format!("{} мин", day.seconds / 60)),
+                ("Ошибок", day.errors.to_string()),
+            ]
+            .iter()
+            .enumerate()
+            {
+                kit::tile(&mut c[i], "", n, name, false);
             }
-            ui.small("До включения отправки проверь координаты и шаблоны. Явные клики и шаги макроса выполняются независимо от Enter.");
+        });
+        ui.add_space(6.);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Дневная цель");
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    ui.label(format!("{} из {goal}", day.replies));
+                });
+            });
+            kit::progress(ui, day.replies as f32 / goal.max(1) as f32);
+        });
+        titled(ui, "Отправка", |ui| {
+            let s = &mut self.d.settings;
+            kit::switch(
+                ui,
+                &mut s.send,
+                "Нажимать Enter после вставки",
+                "Сначала проверь координаты и шаблоны. Клики и шаги макроса выполняются и без Enter.",
+            );
+            kit::switch(
+                ui,
+                &mut s.auto_click,
+                "Ставить курсор в поле ответа",
+                "Клик по точке со страницы «Координаты»",
+            );
+            if s.send && !s.auto_click {
+                kit::warn(ui, NO_CHECK);
+            }
         });
         ui.columns(4, |c| {
             for i in 0..4 {
-                if c[i]
-                    .add_sized(
-                        [c[i].available_width(), 50.],
-                        e::Button::new(format!("{}    {}", PAGES[i + 1], counts[i])),
-                    )
-                    .clicked()
-                {
+                let n = counts[i].to_string();
+                if kit::tile(&mut c[i], ICONS[i + 1], &n, PAGES[i + 1], true) {
                     self.goto(i + 1)
                 }
             }
         });
-        ui.add_space(12.);
+        ui.add_space(6.);
+        titled(ui, "Как подключить", |ui| {
+            kit::hint(ui, "Игра должна идти в оконном режиме без рамки.");
+            kit::keys(ui, &["F7"], "Открыть панель, даже если репорта нет");
+            kit::keys(ui, &["Ctrl", "F7"], "Вернуться в настройки");
+            kit::keys(
+                ui,
+                &["Ctrl", "Alt", "F8"],
+                "Запомнить репорт. Наведи курсор на жёлтую часть кнопки «Закрыть обращение», не кликая",
+            );
+        });
         card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.heading(if timer.is_empty() {
                     "Таймер".into()
                 } else {
                     timer
                 });
-                if ui.button("Старт / пауза").clicked() {
-                    self.sync();
-                    self.req(Request::Timer)
-                }
-                if ui.button("Сброс").clicked() {
-                    self.req(Request::Reset)
-                }
-                if ui.button("Настроить").clicked() {
-                    self.goto(8)
-                }
+                ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                    if ui.button("Настроить").clicked() {
+                        self.goto(8)
+                    }
+                    if ui.button("Сброс").clicked() {
+                        self.req(Request::Reset)
+                    }
+                    if ui.button("Старт / пауза").clicked() {
+                        self.sync();
+                        self.req(Request::Timer)
+                    }
+                });
             });
         });
-        ui.heading("Последние события");
-        for x in self.d.log.iter().take(5) {
-            ui.label(x);
-        }
+        titled(ui, "Последние события", |ui| {
+            if self.d.log.is_empty() {
+                kit::hint(
+                    ui,
+                    "Пока пусто. Здесь появятся выполненные действия и ошибки.",
+                );
+            }
+            for x in self.d.log.iter().take(5) {
+                ui.label(x);
+            }
+        });
     }
     fn library(&mut self, ui: &mut Ui) {
         let page = self.page;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                e::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Фильтр по названию, тексту или клавише")
-                    .desired_width(330.),
-            );
-            if checkbtn(ui, "+ Создать") {
+            kit::search(ui, &mut self.filter, 330., "Название, текст или клавиша");
+            if ui.button(format!("{}  Создать", icon::PLUS)).clicked() {
                 let kind = ["", "reply", "steps", "command", "punish"][page];
                 let b = Button {
                     kind: kind.into(),
@@ -733,7 +714,7 @@ impl Desk {
             .map(|(i, _)| i)
             .collect();
         if ids.is_empty() {
-            ui.label("Нет совпадений. Создай кнопку или очисти фильтр.");
+            kit::hint(ui, "Нет совпадений. Создай кнопку или очисти фильтр.");
             return;
         }
         if !ids.contains(&self.sel) {
@@ -748,43 +729,28 @@ impl Desk {
             .filter(|b| b.kind == "click")
             .cloned()
             .collect();
+        ui.add_space(4.);
+        let height = (ui.ctx().screen_rect().height() - 200.).max(300.);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                e::vec2(217., 530.),
+                e::vec2(236., height),
                 e::Layout::top_down(e::Align::Min),
                 |ui| {
-                    ui.set_width(217.);
-                    ui.label(format!("В списке   {}", ids.len()));
+                    ui.set_width(236.);
                     e::ScrollArea::vertical()
                         .id_salt("lib")
-                        .max_height(535.)
+                        .max_height(height)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.;
                             for i in ids {
                                 let b = &self.d.p().buttons[i];
-                                let title = if b.hotkey.is_empty() {
-                                    b.title.clone()
-                                } else {
-                                    format!("{}  ·  {}", b.title, b.hotkey)
-                                };
-                                if ui
-                                    .add_sized(
-                                        [205., 32.],
-                                        e::Button::new(R::new(title).color(if i == self.sel {
-                                            accent(self.d.settings.theme)
-                                        } else {
-                                            Col::LIGHT_GRAY
-                                        }))
-                                        .fill(
-                                            if i == self.sel {
-                                                Col::from_rgb(44, 61, 83)
-                                            } else {
-                                                Col::TRANSPARENT
-                                            },
-                                        ),
-                                    )
-                                    .on_hover_text(format!("{}   {}", b.group, b.hint))
-                                    .clicked()
-                                {
+                                let mut r = kit::item(ui, i == self.sel, "", &b.title, &b.hotkey);
+                                let tip = format!("{}   {}", b.group, b.hint);
+                                if !tip.trim().is_empty() {
+                                    r = r.on_hover_text(tip);
+                                }
+                                if r.clicked() {
                                     self.sel = i;
                                     self.preview.clear();
                                     self.confirm.clear();
@@ -793,207 +759,230 @@ impl Desk {
                         });
                 },
             );
-            ui.separator();
+            ui.add_space(4.);
             ui.vertical(|ui| {
-                let index = self.sel;
-                let p = self.d.pm();
-                let b = &mut p.buttons[index];
-                let bid = b.id.clone();
-                text(ui, "Название", &mut b.title);
-                text(ui, "Группа", &mut b.group);
-                text(ui, "Клавиши", &mut b.hotkey);
-                if !b.hotkey.is_empty() && parse_key(&b.hotkey).is_none() {
-                    ui.colored_label(Col::YELLOW, "Неверная комбинация");
-                }
-                text(ui, "Сокращение", &mut b.abbr);
-                text(ui, "Цвет #RRGGBB", &mut b.color);
-                text(ui, "Подсказка", &mut b.hint);
-                if page == 2 {
-                    pick(
-                        ui,
-                        &mut b.kind,
-                        &[
-                            ("click", "Клик"),
-                            ("steps", "Последовательность"),
-                            ("chat", "Текст в чат"),
-                        ],
-                    );
-                }
-                if b.kind == "click" {
-                    point(ui, &mut b.point, &points)
-                } else if b.kind == "steps" {
-                    steps(ui, &mut b.steps, &points)
-                } else {
-                    ui.label(if page >= 3 {
-                        "Команда"
+                card(ui, |ui| {
+                    let index = self.sel;
+                    let p = self.d.pm();
+                    let b = &mut p.buttons[index];
+                    let bid = b.id.clone();
+                    text(ui, "Название", &mut b.title);
+                    text(ui, "Группа", &mut b.group);
+                    text(ui, "Клавиши", &mut b.hotkey);
+                    if !b.hotkey.is_empty() && parse_key(&b.hotkey).is_none() {
+                        kit::warn(ui, "Неверная комбинация");
+                    }
+                    text(ui, "Сокращение", &mut b.abbr);
+                    text(ui, "Цвет #RRGGBB", &mut b.color);
+                    text(ui, "Подсказка", &mut b.hint);
+                    if page == 2 {
+                        ui.horizontal(|ui| {
+                            kit::caption(ui, "Тип");
+                            pick(
+                                ui,
+                                &mut b.kind,
+                                &[
+                                    ("click", "Клик"),
+                                    ("steps", "Последовательность"),
+                                    ("chat", "Текст в чат"),
+                                ],
+                            );
+                        });
+                    }
+                    if b.kind == "click" {
+                        ui.horizontal(|ui| {
+                            kit::caption(ui, "Точка");
+                            point(ui, &mut b.point, &points)
+                        });
+                    } else if b.kind == "steps" {
+                        steps(ui, &mut b.steps, &points)
                     } else {
-                        "Текст • {админ}  {время}  {дата}  {id}"
-                    });
-                    ui.add(
-                        e::TextEdit::multiline(&mut b.text)
-                            .desired_rows(if page >= 3 { 1 } else { 3 })
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut b.send, "Enter");
-                        if page == 1 {
-                            ui.checkbox(&mut b.count, "В статистику");
-                        }
-                    });
-                }
-                if page >= 3 {
-                    if page == 4 {
+                        ui.add_space(4.);
+                        kit::hint(
+                            ui,
+                            if page >= 3 {
+                                "Команда"
+                            } else {
+                                "Текст. Подстановки: {админ}  {время}  {дата}  {id}"
+                            },
+                        );
+                        ui.add(
+                            e::TextEdit::multiline(&mut b.text)
+                                .margin(e::Margin::symmetric(10, 8))
+                                .desired_rows(if page >= 3 { 1 } else { 3 })
+                                .desired_width(f32::INFINITY),
+                        );
                         ui.horizontal_wrapped(|ui| {
-                            for t in ["jail", "mute", "rmute", "kick", "warn"] {
-                                if ui.button(t).clicked() {
-                                    let z = Profile::standard();
-                                    if let Some(tmp) = z.get(&format!("p_{t}")) {
-                                        b.text = tmp.text.clone();
-                                        b.params = tmp.params.clone();
-                                    }
-                                }
+                            ui.checkbox(&mut b.send, "Нажать Enter");
+                            if page == 1 {
+                                ui.checkbox(&mut b.count, "Считать в статистике");
                             }
                         });
                     }
-                    ui.strong("Параметры");
-                    let mut del = None;
-                    for (i, par) in b.params.iter_mut().enumerate() {
-                        ui.push_id(i, |ui| {
+                    if page >= 3 {
+                        if page == 4 {
                             ui.horizontal_wrapped(|ui| {
-                                ui.add(e::TextEdit::singleline(&mut par.label).desired_width(115.));
-                                pick(
-                                    ui,
-                                    &mut par.kind,
-                                    &[("id", "ID"), ("number", "Число"), ("text", "Текст")],
-                                );
-                                ui.add(
-                                    e::TextEdit::singleline(&mut par.value)
-                                        .desired_width(110.)
-                                        .hint_text("Значение"),
-                                );
-                                ui.checkbox(&mut par.ask, "Спросить");
-                                if ui.button("×").clicked() {
-                                    del = Some(i)
+                                for t in ["jail", "mute", "rmute", "kick", "warn"] {
+                                    if ui.button(t).clicked() {
+                                        let z = Profile::standard();
+                                        if let Some(tmp) = z.get(&format!("p_{t}")) {
+                                            b.text = tmp.text.clone();
+                                            b.params = tmp.params.clone();
+                                        }
+                                    }
                                 }
                             });
-                        });
-                    }
-                    if let Some(i) = del {
-                        b.params.remove(i);
-                    }
-                    if ui.button("+ Параметр").clicked() {
-                        let k = (0..100)
-                            .find(|j| !b.params.iter().any(|a| a.key == format!("p{j}")))
-                            .unwrap_or(100);
-                        b.params.push(Param {
-                            key: format!("p{k}"),
-                            ..Default::default()
-                        })
-                    }
-                    ui.collapsing("Цепочка команд", |ui| {
-                        ui.add(
-                            e::DragValue::new(&mut b.chain_ms)
-                                .suffix(" мс между командами")
-                                .range(100..=60000),
-                        );
+                        }
+                        ui.add_space(4.);
+                        ui.heading("Параметры");
                         let mut del = None;
-                        for (i, x) in b.chain.iter_mut().enumerate() {
-                            ui.push_id(("chain", i), |ui| {
+                        for (i, par) in b.params.iter_mut().enumerate() {
+                            ui.push_id(i, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.text_edit_singleline(&mut x.text);
+                                    ui.add(
+                                        e::TextEdit::singleline(&mut par.label)
+                                            .margin(e::Margin::symmetric(10, 7))
+                                            .desired_width(115.),
+                                    );
+                                    pick(
+                                        ui,
+                                        &mut par.kind,
+                                        &[("id", "ID"), ("number", "Число"), ("text", "Текст")],
+                                    );
+                                    ui.add(
+                                        e::TextEdit::singleline(&mut par.value)
+                                            .margin(e::Margin::symmetric(10, 7))
+                                            .desired_width(110.)
+                                            .hint_text("Значение"),
+                                    );
+                                    ui.checkbox(&mut par.ask, "Спросить");
                                     if ui.button("×").clicked() {
                                         del = Some(i)
                                     }
                                 });
-                                for a in &b.params {
-                                    let mut sel = x.keys.contains(&a.key);
-                                    if ui.checkbox(&mut sel, &a.label).changed() {
-                                        toggle(&mut x.keys, &a.key)
+                            });
+                        }
+                        if let Some(i) = del {
+                            b.params.remove(i);
+                        }
+                        if ui.button("+ Параметр").clicked() {
+                            let k = (0..100)
+                                .find(|j| !b.params.iter().any(|a| a.key == format!("p{j}")))
+                                .unwrap_or(100);
+                            b.params.push(Param {
+                                key: format!("p{k}"),
+                                ..Default::default()
+                            })
+                        }
+                        ui.collapsing("Цепочка команд", |ui| {
+                            ui.add(
+                                e::DragValue::new(&mut b.chain_ms)
+                                    .suffix(" мс между командами")
+                                    .range(100..=60000),
+                            );
+                            let mut del = None;
+                            for (i, x) in b.chain.iter_mut().enumerate() {
+                                ui.push_id(("chain", i), |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(
+                                            e::TextEdit::singleline(&mut x.text)
+                                                .margin(e::Margin::symmetric(10, 7)),
+                                        );
+                                        if ui.button("×").clicked() {
+                                            del = Some(i)
+                                        }
+                                    });
+                                    for a in &b.params {
+                                        let mut sel = x.keys.contains(&a.key);
+                                        if ui.checkbox(&mut sel, &a.label).changed() {
+                                            toggle(&mut x.keys, &a.key)
+                                        }
+                                    }
+                                });
+                            }
+                            if let Some(i) = del {
+                                b.chain.remove(i);
+                            }
+                            if ui.button("+ Команда").clicked() {
+                                b.chain.push(Default::default())
+                            }
+                        });
+                        if let Ok(lines) = engine::compose(b, true) {
+                            ui.monospace(lines.join("\n"));
+                        }
+                    }
+                    ui.collapsing(
+                        format!("После действия   {}", b.after.len()),
+                        |ui| {
+                            ui.add(
+                                e::DragValue::new(&mut b.after_ms)
+                                    .range(0..=60000)
+                                    .suffix(" мс"),
+                            );
+                            let mut del = None;
+                            for (i, x) in b.after.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(&x.title);
+                                    if ui.button("Убрать").clicked() {
+                                        del = Some(i)
+                                    }
+                                });
+                            }
+                            if let Some(i) = del {
+                                b.after.remove(i);
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                for x in &actions {
+                                    if ui.button(format!("+ {}", x.title)).clicked() {
+                                        let mut x = x.clone();
+                                        x.after.clear();
+                                        b.after.push(x)
                                     }
                                 }
                             });
-                        }
-                        if let Some(i) = del {
-                            b.chain.remove(i);
-                        }
-                        if ui.button("+ Команда").clicked() {
-                            b.chain.push(Default::default())
+                        },
+                    );
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        kit::caption(ui, "Где показывать");
+                        for (name, v) in [
+                            ("У репорта", &mut p.help_layout.bar),
+                            ("У чата", &mut p.layout.bar),
+                            ("Кольцо", &mut p.ring.buttons),
+                        ] {
+                            let mut on = v.contains(&bid);
+                            if ui.checkbox(&mut on, name).changed() {
+                                toggle(v, &bid)
+                            }
                         }
                     });
-                    if let Ok(lines) = engine::compose(b, true) {
-                        ui.monospace(lines.join("\n"));
-                    }
-                }
-                ui.collapsing(
-                    format!("После действия   {}", b.after.len()),
-                    |ui| {
-                        ui.add(
-                            e::DragValue::new(&mut b.after_ms)
-                                .range(0..=60000)
-                                .suffix(" мс"),
-                        );
-                        let mut del = None;
-                        for (i, x) in b.after.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.label(&x.title);
-                                if ui.button("Убрать").clicked() {
-                                    del = Some(i)
-                                }
-                            });
+                    let b = p.buttons[index].clone();
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(ui, "Проверить") {
+                            self.id = self.bus.lock().unwrap().id.clone();
+                            self.preview.clear();
+                            self.prompt = Some(b.clone())
                         }
-                        if let Some(i) = del {
-                            b.after.remove(i);
+                        if ui.button("Копировать текст").clicked() {
+                            copy(ui, &engine::render(&b.text, self.d.p(), &self.id))
                         }
-                        ui.horizontal_wrapped(|ui| {
-                            for x in &actions {
-                                if ui.button(format!("+ {}", x.title)).clicked() {
-                                    let mut x = x.clone();
-                                    x.after.clear();
-                                    b.after.push(x)
-                                }
+                        if ui
+                            .button(if self.confirm == bid {
+                                "Удалить точно?"
+                            } else {
+                                "Удалить"
+                            })
+                            .clicked()
+                        {
+                            if self.confirm == bid {
+                                self.d.pm().remove(&bid);
+                                self.confirm.clear()
+                            } else {
+                                self.confirm = bid
                             }
-                        });
-                    },
-                );
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for (name, v) in [
-                        ("У репорта", &mut p.help_layout.bar),
-                        ("У чата", &mut p.layout.bar),
-                        ("Кольцо", &mut p.ring.buttons),
-                    ] {
-                        let mut on = v.contains(&bid);
-                        if ui.checkbox(&mut on, name).changed() {
-                            toggle(v, &bid)
                         }
-                    }
-                });
-                let b = p.buttons[index].clone();
-                ui.horizontal_wrapped(|ui| {
-                    if checkbtn(ui, "Проверить") {
-                        self.id = self.bus.lock().unwrap().id.clone();
-                        self.preview.clear();
-                        self.prompt = Some(b.clone())
-                    }
-                    if ui.button("Копировать текст").clicked() {
-                        copy(ui, &engine::render(&b.text, self.d.p(), &self.id))
-                    }
-                    if ui
-                        .button(if self.confirm == bid {
-                            "Удалить точно?"
-                        } else {
-                            "Удалить"
-                        })
-                        .clicked()
-                    {
-                        if self.confirm == bid {
-                            self.d.pm().remove(&bid);
-                            self.confirm.clear()
-                        } else {
-                            self.confirm = bid
-                        }
-                    }
-                });
+                    });
+                })
             });
         });
     }
@@ -1008,30 +997,23 @@ impl Desk {
     fn layout(&mut self, ui: &mut Ui) {
         let p = self.d.pm();
         card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Показывать");
-                pick(
-                    ui,
-                    &mut p.quick.show,
-                    &[
-                        ("reports", "В обращениях"),
-                        ("always", "Всегда в игре"),
-                        ("hotkey", "По клавише"),
-                        ("panel", "С панелью"),
-                    ],
-                );
-                ui.add(e::Slider::new(&mut p.quick.columns, 1..=4).text("колонок"));
-            });
-            ui.add(e::Slider::new(&mut p.quick.opacity, 30..=100).text("Непрозрачность, %"));
+            kit::choice(
+                ui,
+                "Когда показывать",
+                "",
+                &mut p.quick.show,
+                &[
+                    ("reports", "В обращениях"),
+                    ("always", "Всегда в игре"),
+                    ("hotkey", "По клавише"),
+                    ("panel", "С панелью"),
+                ],
+            );
+            kit::slide(ui, "Колонок", "", &mut p.quick.columns, 1..=4);
+            kit::slide(ui, "Непрозрачность", " %", &mut p.quick.opacity, 30..=100);
         });
-        ui.horizontal_wrapped(|ui| {
-            for (i, t) in ["Репорт", "Игровой чат", "Кольцо", "Группы"]
-                .iter()
-                .enumerate()
-            {
-                ui.selectable_value(&mut self.mode, i, *t);
-            }
-        });
+        let modes = ["Репорт", "Игровой чат", "Кольцо", "Группы"];
+        kit::tabs(ui, &mut self.mode, &modes);
         if self.mode == 3 {
             ui.horizontal_wrapped(|ui| {
                 for (i, g) in p.quick.groups.iter().enumerate() {
@@ -1059,77 +1041,97 @@ impl Desk {
             2 => &mut p.ring.buttons,
             _ => &mut p.quick.groups[self.group].buttons,
         };
-        ui.label("Клик по кнопке ниже убирает её с доски. Кнопка < сдвигает элемент влево.");
-        let mut take = None;
-        let mut shift = None;
-        ui.horizontal_wrapped(|ui| {
-            for (i, id) in v.iter().enumerate() {
-                if let Some(b) = p.buttons.iter().find(|x| &x.id == id) {
-                    if ui.button(&b.title).clicked() {
-                        take = Some(i)
-                    }
-                    if i > 0
-                        && ui
-                            .small_button("<")
-                            .on_hover_text("Сдвинуть предыдущую кнопку влево")
-                            .clicked()
-                    {
-                        shift = Some(i)
+        let mut edit = None;
+        titled(ui, "На панели", |ui| {
+            if v.is_empty() {
+                kit::hint(ui, "Пусто. Добавь кнопки из списка ниже.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (i, id) in v.iter().enumerate() {
+                    if let Some(b) = p.buttons.iter().find(|x| &x.id == id) {
+                        if let Some(x) = kit::chip(ui, &b.title, i == 0) {
+                            edit = Some((i, x))
+                        }
                     }
                 }
-            }
+            });
         });
-        if let Some(i) = take {
-            v.remove(i);
-        }
-        if let Some(i) = shift {
-            v.swap(i - 1, i)
+        match edit {
+            Some((i, kit::Chip::Remove)) => {
+                v.remove(i);
+            }
+            Some((i, kit::Chip::Left)) if i > 0 => v.swap(i - 1, i),
+            _ => {}
         }
         if self.mode == 2 && v.len() > 8 {
-            ui.label("В кольце видны первые 8 кнопок.");
+            kit::warn(ui, "В кольце видны первые 8 кнопок.");
         }
-        ui.separator();
-        text(ui, "Добавить", &mut self.filter);
-        ui.horizontal_wrapped(|ui| {
-            for b in &p.buttons {
-                if !v.contains(&b.id)
-                    && search(b, &self.filter)
-                    && ui.button(&b.title).on_hover_text(&b.hint).clicked()
-                {
-                    v.push(b.id.clone())
+        titled(ui, "Добавить", |ui| {
+            kit::search(ui, &mut self.filter, 330., "Название, текст или клавиша");
+            for (k, title) in PAGES.iter().enumerate().take(5).skip(1) {
+                let list: Vec<_> = p
+                    .buttons
+                    .iter()
+                    .filter(|b| section(b) == k && !v.contains(&b.id) && search(b, &self.filter))
+                    .collect();
+                if list.is_empty() {
+                    continue;
                 }
+                kit::hint(ui, *title);
+                ui.horizontal_wrapped(|ui| {
+                    for b in list {
+                        let mut r = ui.button(&b.title);
+                        if !b.hint.is_empty() {
+                            r = r.on_hover_text(&b.hint);
+                        }
+                        if r.clicked() {
+                            v.push(b.id.clone())
+                        }
+                    }
+                });
             }
         });
     }
     fn coords(&mut self, ui: &mut Ui) {
-        ui.label("Выбери «Снять», вернись в игру, наведи курсор и нажми F8. Координаты хранятся относительно окна. Центр заголовка нужен для OCR.");
+        kit::hint(ui, "Выбери «Снять», вернись в игру, наведи курсор и нажми F8. Координаты хранятся относительно окна. Центр заголовка нужен для OCR.");
         let mut arm = None;
-        e::Grid::new("points")
-            .striped(true)
-            .num_columns(5)
-            .show(ui, |ui| {
-                for (k, p) in &mut self.d.pm().points {
-                    ui.label(&p.name);
-                    let cx = ui.add(e::DragValue::new(&mut p.x).speed(0.001).range(0.0..=1.0));
-                    let cy = ui.add(e::DragValue::new(&mut p.y).speed(0.001).range(0.0..=1.0));
-                    if cx.changed() || cy.changed() {
-                        p.source = "manual".into();
-                        p.ready = true
+        card(ui, |ui| {
+            e::Grid::new("points")
+                .num_columns(5)
+                .spacing([20., 8.])
+                .show(ui, |ui| {
+                    for (k, p) in &mut self.d.pm().points {
+                        ui.label(&p.name);
+                        let cx = ui.add(e::DragValue::new(&mut p.x).speed(0.001).range(0.0..=1.0));
+                        let cy = ui.add(e::DragValue::new(&mut p.y).speed(0.001).range(0.0..=1.0));
+                        if cx.changed() || cy.changed() {
+                            p.source = "manual".into();
+                            p.ready = true
+                        }
+                        ui.checkbox(&mut p.ready, "Готово");
+                        if ui.button("Снять").clicked() {
+                            arm = Some(k.clone())
+                        }
+                        ui.end_row();
                     }
-                    ui.checkbox(&mut p.ready, "Готово");
-                    if ui.button("Снять").clicked() {
-                        arm = Some(k.clone())
-                    }
-                    ui.end_row();
-                }
-            });
+                });
+        });
         if let Some(k) = arm {
             self.sync();
             self.req(Request::Pick(k));
             self.notice = "Наведи мышь в игре и нажми F8".into()
         }
-        text(ui, "Своя точка", &mut self.point);
-        if ui.button("+ Создать точку").clicked() && !self.point.trim().is_empty() {
+        let mut add = false;
+        ui.horizontal(|ui| {
+            kit::caption(ui, "Своя точка");
+            ui.add(
+                e::TextEdit::singleline(&mut self.point)
+                    .margin(e::Margin::symmetric(10, 7))
+                    .desired_width(280.),
+            );
+            add = ui.button("Создать точку").clicked();
+        });
+        if add && !self.point.trim().is_empty() {
             self.d.pm().points.insert(
                 uid(),
                 Point {
@@ -1148,67 +1150,93 @@ impl Desk {
     }
     fn work(&mut self, ui: &mut Ui) {
         let s = &mut self.d.settings;
-        card(ui, |ui| {
-            ui.checkbox(&mut s.enabled, "Биндер включён");
-            ui.checkbox(
+        titled(ui, "Отправка", |ui| {
+            kit::switch(ui, &mut s.enabled, "Биндер включён", "");
+            kit::switch(
+                ui,
                 &mut s.send,
-                "Отправлять Enter • после перезапуска выключено",
+                "Нажимать Enter",
+                "После перезапуска программы выключается",
             );
-            ui.checkbox(&mut s.auto_click, "Кликать в поле ответа");
+            kit::switch(ui, &mut s.auto_click, "Кликать в поле ответа", "");
             if s.send && !s.auto_click {
-                ui.colored_label(
-                    Col::YELLOW,
-                    "Без клика в поле проверка вставки выключена: Enter уйдёт без проверки, что текст попал в поле ответа.",
-                );
+                kit::warn(ui, NO_CHECK);
             }
-            ui.checkbox(&mut s.confirm, "Запрашивать подтверждение команд");
-            text(ui, "Клавиша чата", &mut s.chat_key);
-            ui.checkbox(
+            kit::switch(ui, &mut s.confirm, "Подтверждать команды", "");
+            kit::slide(ui, "Удержание панели", " мс", &mut s.hold, 0..=1800);
+        });
+        titled(ui, "Игровой чат", |ui| {
+            kit::field(ui, "Клавиша чата", "", &mut s.chat_key);
+            kit::slide(ui, "Открытие чата", " мс", &mut s.chat_ms, 50..=1200);
+            kit::switch(
+                ui,
                 &mut s.autocomplete,
-                "Подсказывать команды после / в игровом чате",
+                "Подсказывать команды после /",
+                "Выбор стрелками или колесом. Tab или ЛКМ дописывают команду без отправки.",
             );
-            if s.autocomplete {
-                ui.small("Выбор — стрелками вверх и вниз или колесом. Tab или ЛКМ — дописать без отправки.");
-            }
-            ui.add(e::Slider::new(&mut s.chat_ms, 50..=1200).text("Открытие чата, мс"));
-            ui.add(e::Slider::new(&mut s.hold, 0..=1800).text("Удержание панели, мс"));
         });
         let p = self.d.pm();
-        card(ui, |ui| {
-            text(ui, "Админ", &mut p.behavior.admin_name);
-            text(ui, "Префикс", &mut p.behavior.reply_prefix);
-            ui.checkbox(&mut p.behavior.prefix_all, "Добавлять ко всем ответам");
-            ui.checkbox(
-                &mut p.behavior.clear_field,
-                "Очищать поле ответа после клика",
-            );
-            ui.checkbox(&mut p.behavior.return_cursor, "Возвращать курсор");
-            ui.checkbox(
-                &mut p.behavior.report_id,
-                "Распознавать ID при открытии репорта (Windows OCR)",
-            );
-            pick(
+        titled(ui, "Ответы", |ui| {
+            let b = &mut p.behavior;
+            kit::field(
                 ui,
-                &mut p.behavior.paste_method,
+                "Имя администратора",
+                "Подставляется вместо {админ}",
+                &mut b.admin_name,
+            );
+            kit::field(ui, "Префикс", "", &mut b.reply_prefix);
+            kit::switch(
+                ui,
+                &mut b.prefix_all,
+                "Добавлять префикс ко всем ответам",
+                "",
+            );
+            kit::switch(ui, &mut b.clear_field, "Очищать поле после клика", "");
+            kit::switch(ui, &mut b.return_cursor, "Возвращать курсор", "");
+            kit::switch(
+                ui,
+                &mut b.report_id,
+                "Распознавать ID при открытии репорта",
+                "Нужен компонент Windows OCR",
+            );
+            kit::choice(
+                ui,
+                "Способ ввода",
+                "",
+                &mut b.paste_method,
                 &[("clipboard", "Буфер обмена"), ("typing", "Ввод по буквам")],
             );
+        });
+        titled(ui, "Задержки", |ui| {
             let t = &mut p.timing;
             for (k, v) in [
                 ("До клика", &mut t.pre_click_ms),
-                ("Удержание", &mut t.hold_ms),
+                ("Удержание клика", &mut t.hold_ms),
                 ("После клика", &mut t.after_click_ms),
                 ("После вставки", &mut t.after_paste_ms),
                 ("До Enter", &mut t.before_send_ms),
                 ("На букву", &mut t.type_delay_ms),
             ] {
-                ui.add(e::Slider::new(v, 0..=1200).text(format!("{k}, мс")));
+                kit::slide(ui, k, " мс", v, 0..=1200);
             }
         });
-        ui.heading("Горячие клавиши");
-        ui.label("Ctrl + Alt + F8 — метка репорта. Ctrl + Alt + F6 — привязать активное окно вручную. Ctrl + Alt + F5 — снять жёлтую вкладку. Ctrl + Alt + I — обновить ID. Ctrl + Alt + M — меню по цифрам под курсором. Ctrl + Alt + Q — поиск.");
-        for (k, name, _) in HOT {
-            text(ui, name, p.hotkeys.entry(k.into()).or_default())
-        }
+        titled(ui, "Горячие клавиши", |ui| {
+            for (k, name, _) in HOT {
+                kit::field(ui, name, "", p.hotkeys.entry(k.into()).or_default())
+            }
+            ui.add_space(4.);
+            kit::hint(ui, "Эти сочетания не меняются");
+            for (k, note) in [
+                ("F8", "Метка репорта"),
+                ("F6", "Привязать активное окно вручную"),
+                ("F5", "Снять жёлтую вкладку"),
+                ("I", "Обновить ID"),
+                ("M", "Меню по цифрам под курсором"),
+                ("Q", "Поиск"),
+            ] {
+                kit::keys(ui, &["Ctrl", "Alt", k], note);
+            }
+        });
         let mut used = std::collections::BTreeMap::new();
         for (k, v) in p
             .hotkeys
@@ -1221,41 +1249,48 @@ impl Desk {
             if let Some(mut key) = parse_key(v) {
                 key.sort();
                 if let Some(other) = used.insert(key, k) {
-                    ui.colored_label(Col::YELLOW, format!("{v} занята дважды • {k} и {other}"));
+                    kit::warn(ui, format!("{v} занята дважды • {k} и {other}"));
                 }
             } else {
-                ui.colored_label(Col::YELLOW, format!("Проверь сочетание {v}"));
+                kit::warn(ui, format!("Проверь сочетание {v}"));
             }
         }
     }
     fn look(&mut self, ui: &mut Ui) {
         let s = &mut self.d.settings;
-        ui.heading("Оформление");
-        ui.horizontal_wrapped(|ui| {
-            for (i, k) in ["Мята", "Океан", "Янтарь", "Лаванда", "Коралл", "Лайм"]
-                .iter()
-                .enumerate()
-            {
-                if ui.button(R::new(*k).color(accent(i))).clicked() {
-                    s.theme = i
+        titled(ui, "Оформление", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                kit::caption(ui, "Цвет");
+                for (i, k) in ["Мята", "Океан", "Янтарь", "Лаванда", "Коралл", "Лайм"]
+                    .iter()
+                    .enumerate()
+                {
+                    let name = R::new(*k).color(accent(i));
+                    if ui.selectable_label(s.theme % 6 == i, name).clicked() {
+                        s.theme = i
+                    }
                 }
-            }
+            });
+            kit::slide(ui, "Масштаб панели", "", &mut s.scale, 0.8..=1.6);
+            kit::switch(ui, &mut s.hud, "Счётчик и таймер поверх игры", "");
+            kit::slide(ui, "Дневная цель", "", &mut s.goal, 1..=1000);
         });
-        ui.add(e::Slider::new(&mut s.scale, 0.8..=1.6).text("Масштаб панели"));
-        ui.checkbox(&mut s.hud, "Счётчик и таймер поверх игры");
-        ui.add(e::Slider::new(&mut s.goal, 1..=1000).text("Дневная цель"));
-        card(ui, |ui| {
-            ui.heading("Таймер смены");
-            text(ui, "Подпись", &mut s.label);
-            ui.checkbox(&mut s.stopwatch, "Секундомер");
+        titled(ui, "Таймер смены", |ui| {
+            kit::field(ui, "Подпись", "", &mut s.label);
+            kit::switch(
+                ui,
+                &mut s.stopwatch,
+                "Секундомер",
+                "Считает время вместо обратного отсчёта",
+            );
             if !s.stopwatch {
-                ui.add(e::Slider::new(&mut s.minutes, 1..=240).text("Минут"));
-                ui.checkbox(&mut s.repeat, "Повторять");
-                ui.checkbox(&mut s.sound, "Звуковой сигнал");
+                kit::slide(ui, "Длительность", " мин", &mut s.minutes, 1..=240);
+                kit::switch(ui, &mut s.repeat, "Повторять", "");
+                kit::switch(ui, &mut s.sound, "Звуковой сигнал", "");
             }
         });
         ui.horizontal(|ui| {
-            if checkbtn(ui, "Старт / пауза") {
+            if primary(ui, "Старт / пауза") {
                 self.sync();
                 self.req(Request::Timer)
             }
@@ -1296,7 +1331,7 @@ impl Desk {
         }
 
         ui.horizontal_wrapped(|ui| {
-            if checkbtn(ui, "+ Заметка") {
+            if primary(ui, "+ Заметка") {
                 self.note = self.d.notes.len();
                 self.d.notes.push(Note::default())
             }
@@ -1316,20 +1351,35 @@ impl Desk {
                     ..Default::default()
                 })
             }
-            ui.label("Можно перетащить TXT, HTML или MD.");
+            kit::hint(ui, "Можно перетащить TXT, HTML или MD.");
         });
-        text(ui, "Поиск", &mut self.filter);
+        kit::search(ui, &mut self.filter, 330., "Поиск по заметкам");
         let q = self.filter.to_lowercase();
-        ui.horizontal_wrapped(|ui| {
-            for (i, n) in self.d.notes.iter().enumerate() {
-                if q.is_empty()
+        let found: Vec<usize> = (0..self.d.notes.len())
+            .filter(|&i| {
+                let n = &self.d.notes[i];
+                q.is_empty()
                     || n.title.to_lowercase().contains(&q)
                     || n.body.to_lowercase().contains(&q)
-                {
-                    ui.selectable_value(&mut self.note, i, &n.title);
-                }
-            }
-        });
+            })
+            .collect();
+        if !found.is_empty() {
+            card(ui, |ui| {
+                e::ScrollArea::vertical()
+                    .id_salt("notelist")
+                    .max_height(200.)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        for i in found {
+                            let title = &self.d.notes[i].title;
+                            if kit::item(ui, i == self.note, "", title, "").clicked() {
+                                self.note = i
+                            }
+                        }
+                    });
+            });
+        }
         if self.d.notes.is_empty() {
             return;
         }
@@ -1380,6 +1430,7 @@ impl Desk {
         }
         ui.add(
             e::TextEdit::multiline(&mut n.body)
+                .margin(e::Margin::symmetric(10, 8))
                 .desired_rows(19)
                 .desired_width(f32::INFINITY),
         );
@@ -1400,21 +1451,25 @@ impl Desk {
         }
     }
     fn issues(&mut self, ui: &mut Ui) {
-        ui.label("По одной команде на строку. Повторы и строки без / пропускаются. Проверь каждую строку до запуска. Ctrl + F10 ставит на паузу.");
+        kit::hint(ui, "По одной команде на строку. Повторы и строки без / пропускаются. Проверь каждую строку до запуска. Ctrl + F10 ставит на паузу.");
         ui.add(
             e::TextEdit::multiline(&mut self.d.queue)
+                .margin(e::Margin::symmetric(10, 8))
                 .desired_rows(10)
                 .desired_width(f32::INFINITY)
                 .code_editor(),
         );
         let q = engine::queue(&self.d.queue);
         ui.label(format!("Готово к обработке   {}", q.len()));
-        ui.add(e::Slider::new(&mut self.d.settings.issue_ms, 600..=10000).text("Интервал, мс"));
+        kit::slide(
+            ui,
+            "Интервал",
+            " мс",
+            &mut self.d.settings.issue_ms,
+            600..=10000,
+        );
         if !self.d.settings.send {
-            ui.colored_label(
-                Col::YELLOW,
-                "Для выдачи включи отправку Enter на странице «Работа».",
-            );
+            kit::warn(ui, "Для выдачи включи отправку Enter на странице «Работа».");
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Очистить повторы").clicked() {
@@ -1452,12 +1507,13 @@ impl Desk {
         }
     }
     fn login(&mut self, ui: &mut Ui) {
-        ui.label("Сценарий входа в админ-панель. Пароль введи сам в игре. Не заноси его в шаги, они сохраняются открытым текстом. Запускать после привязки окна.");
+        kit::hint(ui, "Сценарий входа в админ-панель. Пароль введи сам в игре. Не заноси его в шаги, они сохраняются открытым текстом. Запускать после привязки окна.");
         let pts = self.points();
         steps(ui, &mut self.d.settings.login, &pts);
         ui.label("Команды после входа");
         ui.add(
             e::TextEdit::multiline(&mut self.d.settings.after_login)
+                .margin(e::Margin::symmetric(10, 8))
                 .desired_rows(5)
                 .desired_width(f32::INFINITY),
         );
@@ -1500,13 +1556,11 @@ impl Desk {
                     .range(limit..=now.to_string())
                     .map(|(_, d)| d.replies)
                     .sum();
-                card(&mut c[i], |ui| {
-                    ui.small(["Сегодня", "За 7 дней", "За 30 дней"][i]);
-                    ui.heading(count.to_string());
-                });
+                let name = ["Сегодня", "За 7 дней", "За 30 дней"][i];
+                kit::tile(&mut c[i], "", &count.to_string(), name, false);
             }
         });
-        ui.label("Счётчик учитывает выполненные последовательности ввода с Enter. Доставка сервером не проверяется.");
+        kit::hint(ui, "Счётчик учитывает выполненные последовательности ввода с Enter. Доставка сервером не проверяется.");
         ui.horizontal_wrapped(|ui| {
             if ui.button("− 1").clicked() {
                 let d = self.d.day();
@@ -1539,24 +1593,34 @@ impl Desk {
             .max(1);
         for (k, d) in self.d.days.iter().rev() {
             card(ui, |ui| {
-                ui.strong(k);
-                ui.add(
-                    e::ProgressBar::new(d.replies as f32 / max as f32)
-                        .text(format!("{} ответов", d.replies)),
+                ui.horizontal(|ui| {
+                    ui.heading(k);
+                    ui.with_layout(e::Layout::right_to_left(e::Align::Center), |ui| {
+                        ui.label(format!("{} ответов", d.replies));
+                    });
+                });
+                kit::progress(ui, d.replies as f32 / max as f32);
+                kit::hint(
+                    ui,
+                    format!(
+                        "{} действий   •   {} ошибок   •   {} мин в игре",
+                        d.actions,
+                        d.errors,
+                        d.seconds / 60
+                    ),
                 );
-                ui.label(format!(
-                    "{} действий   •   {} ошибок   •   {} мин в игре",
-                    d.actions,
-                    d.errors,
-                    d.seconds / 60
-                ));
             });
         }
     }
     fn journal(&mut self, ui: &mut Ui) {
-        text(ui, "Поиск", &mut self.filter);
-        if ui.button("Скопировать журнал").clicked() {
-            copy(ui, &self.d.log.join("\n"))
+        ui.horizontal(|ui| {
+            kit::search(ui, &mut self.filter, 330., "Поиск по журналу");
+            if ui.button("Скопировать журнал").clicked() {
+                copy(ui, &self.d.log.join("\n"))
+            }
+        });
+        if self.d.log.is_empty() {
+            kit::hint(ui, "Записей пока нет.");
         }
         for x in &self.d.log {
             if x.to_lowercase().contains(&self.filter.to_lowercase()) {
@@ -1620,7 +1684,7 @@ impl Desk {
             self.sync()
         }
         ui.separator();
-        ui.label("Перетащи .nbp, пакет действий .nrp, .nbbackup или ZIP этой программы. Импорт добавляет профили. Полное восстановление заменяет данные после резервного копирования.");
+        kit::hint(ui, "Перетащи .nbp, пакет действий .nrp, .nbbackup или ZIP этой программы. Импорт добавляет профили. Полное восстановление заменяет данные после резервного копирования.");
         text(ui, "Путь к файлу", &mut self.path);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Загрузить").clicked() {
@@ -1650,6 +1714,7 @@ impl Desk {
         ui.label("Код профиля NB1");
         ui.add(
             e::TextEdit::multiline(&mut self.code)
+                .margin(e::Margin::symmetric(10, 8))
                 .desired_width(f32::INFINITY)
                 .desired_rows(3),
         );
@@ -1706,7 +1771,7 @@ impl Desk {
                 .open(&mut open)
                 .default_width(505.)
                 .show(ctx, |ui| {
-                    let resp = ui.text_edit_singleline(&mut self.query);
+                    let resp = kit::search(ui, &mut self.query, 480., "Раздел, кнопка или заметка");
                     if resp.gained_focus() || !ctx.wants_keyboard_input() {
                         resp.request_focus();
                     }
@@ -1762,7 +1827,7 @@ impl Desk {
             let mut accept = false;
             let mut cancel = false;
             e::Window::new("Подтверждение импорта").collapsible(false).show(ctx,|ui|{ui.label(match imp{Import::Pack(p)=>format!("Добавить пакет «{}» в текущий профиль? Кнопок {}. Перед использованием проверь шаги.",p.name,p.buttons.len()),Import::Whole(_)=>"Заменить текущие данные полной копией?".into(),Import::Profiles(v)=>format!("Добавить профили • {} шт.? Проверь шаги перед выполнением.",v.len()),Import::Text(t)=>format!("Добавить заметку «{}»?",t.title)});
- accept=checkbtn(ui,"Применить");cancel=ui.button("Отмена").clicked();});
+ accept=primary(ui,"Применить");cancel=ui.button("Отмена").clicked();});
             if accept {
                 let mut next = self.d.clone();
                 match self.loaded.take().unwrap() {
@@ -1852,12 +1917,12 @@ impl Desk {
                                     copy(ui, x)
                                 }
                             }
-                            if checkbtn(ui, "Выполнить в игре") {
+                            if primary(ui, "Выполнить в игре") {
                                 run = Some(ops)
                             }
                         }
                         Err(x) => {
-                            ui.colored_label(Col::YELLOW, x);
+                            kit::warn(ui, x);
                         }
                     }
                     cancel = ui.button("Отмена").clicked();

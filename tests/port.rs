@@ -1,5 +1,6 @@
 use nova_rust::{
-    bridge::*, completion::Completion, desk::*, engine::*, model::*, prompt::Prompt, storage::*,
+    bridge::*, completion::Completion, desk::*, engine::*, kit, model::*, prompt::Prompt,
+    storage::*,
 };
 use std::fs;
 fn root() -> std::path::PathBuf {
@@ -391,6 +392,75 @@ fn pages() {
         }
     }
     let _ = fs::remove_dir_all(dir);
+}
+/// Кадр интерфейса с щелчком в точке, если она задана.
+fn kit_frame(ctx: &egui::Context, click: Option<egui::Pos2>, mut ui: impl FnMut(&mut egui::Ui)) {
+    let mut events = vec![];
+    if let Some(pos) = click {
+        events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(600., 200.),
+        )),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |x| ui(x));
+    });
+}
+#[test]
+fn kit_switch_and_chip_react_to_clicks() {
+    let ctx = egui::Context::default();
+    let (mut on, mut spot) = (false, egui::Rect::NOTHING);
+    kit_frame(&ctx, None, |ui| {
+        spot = kit::switch(ui, &mut on, "a", "").rect
+    });
+    kit_frame(&ctx, Some(spot.center()), |ui| {
+        kit::switch(ui, &mut on, "a", "");
+    });
+    assert!(on);
+
+    for (first, right, removed, moved) in [
+        (false, false, false, true),
+        (false, true, true, false),
+        // У первой кнопки стрелки нет, щелчок слева ничего не делает.
+        (true, false, false, false),
+        (true, true, true, false),
+    ] {
+        let ctx = egui::Context::default();
+        let mut area = egui::Rect::NOTHING;
+        kit_frame(&ctx, None, |ui| {
+            area = ui
+                .horizontal(|ui| kit::chip(ui, "К игроку", first))
+                .response
+                .rect
+        });
+        let x = if right {
+            area.right() - 10.
+        } else {
+            area.left() + 10.
+        };
+        let (mut rm, mut mv) = (false, false);
+        kit_frame(&ctx, Some(egui::pos2(x, area.center().y)), |ui| {
+            match ui.horizontal(|ui| kit::chip(ui, "К игроку", first)).inner {
+                Some(kit::Chip::Remove) => rm = true,
+                Some(kit::Chip::Left) => mv = true,
+                None => {}
+            }
+        });
+        assert_eq!((rm, mv), (removed, moved), "first={first} right={right}");
+    }
 }
 #[test]
 fn offscreen_rules() {

@@ -1,4 +1,4 @@
-running 47 tests
+running 48 tests
 test action_doesnt_close ... ok
 test all_commands ... ok
 test archive ... ok
@@ -47,4 +47,4 @@ test standard_groups_follow_replies ... ok
 test timer ... ok
 test unicode ... ok
 
-test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s

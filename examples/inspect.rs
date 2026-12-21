@@ -3,6 +3,10 @@ use nova_rust::{desk::Desk, model::*};
 fn main() {
     let (w, h) = (1190usize, 820usize);
     let ctx = Context::default();
+    // Папка со шрифтами: на Linux Segoe UI нет, можно подставить похожий.
+    if let Some(dir) = std::env::args().nth(1) {
+        nova_rust::kit::install(&ctx, dir.as_ref());
+    }
     let mut app = Desk::new(Data::default(), std::env::temp_dir().join(uid()));
     let mut tex = vec![0u8; 4096 * 4096];
     for n in 0..15 {
