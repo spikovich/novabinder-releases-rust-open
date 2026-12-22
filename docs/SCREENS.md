@@ -14,3 +14,9 @@
 | **11. Автовыдача**<br>[![Автовыдача](screens/nova-rust/11-auto-issue.png)](screens/nova-rust/11-auto-issue.png) | **12. Вход**<br>[![Вход](screens/nova-rust/12-login.png)](screens/nova-rust/12-login.png) |
 | **13. Статистика**<br>[![Статистика](screens/nova-rust/13-stats.png)](screens/nova-rust/13-stats.png) | **14. Журнал**<br>[![Журнал](screens/nova-rust/14-log.png)](screens/nova-rust/14-log.png) |
 | **15. Профили**<br>[![Профили](screens/nova-rust/15-profiles.png)](screens/nova-rust/15-profiles.png) | |
+
+Панель в игре и её правка. Это рендер в память тестом `panel_renders_without_a_window`, а не снимок из GTA.
+
+| Предпросмотр ответа | Правка в игре |
+|---|---|
+| ![Панель](screens/nova-rust/16-overlay.png) | ![Правка панели](screens/nova-rust/17-overlay-edit.png) |

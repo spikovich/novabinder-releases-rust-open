@@ -224,7 +224,7 @@ impl Profile {
             self.points.entry(k).or_insert(p);
         }
         self.quick.opacity = self.quick.opacity.clamp(30, 100);
-        self.quick.columns = self.quick.columns.clamp(1, 4);
+        self.quick.columns = self.quick.columns.clamp(1, 8);
         Ok(())
     }
     pub fn remove(&mut self, id: &str) {
@@ -241,9 +241,20 @@ impl Profile {
         }
     }
 }
+// Appearance of the in-game panel. Numbers are limited in layout::View.
+record!(Look {
+    width: i32 = 510,
+    rows: i32 = 4,
+    button: i32 = 39,
+    text: i32 = 100,
+    timer: bool = true,
+    preview: bool = true,
+    commands: bool = true,
+    punish: bool = true
+});
 record!(Settings{theme:usize=0,send:bool=false,auto_click:bool=false,chat_key:String="T".into(),chat_ms:u64=200,hold:u64=480,enabled:bool=true,panel_x:i32=18,panel_y:i32=85,
  minutes:u64=5,label:String="Таймер".into(),stopwatch:bool=false,repeat:bool=false,sound:bool=true,issue_ms:u64=1500,login:Vec<Step> =vec![],after_login:String="".into(),
- hud:bool=true,scale:f32=1.0,goal:u32=100,confirm:bool=true,autocomplete:bool=true,keep_draft:bool=true,check_id:bool=true});
+ hud:bool=true,scale:f32=1.0,goal:u32=100,confirm:bool=true,autocomplete:bool=true,keep_draft:bool=true,check_id:bool=true,auto_report:bool=false,look:Look=Look::default()});
 record!(Note {
     title: String = "Новая заметка".into(),
     body: String = "".into(),

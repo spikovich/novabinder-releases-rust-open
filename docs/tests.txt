@@ -1,3 +1,21 @@
+tests/panel.rs
+running 12 tests
+test automatic_size_follows_the_game ... ok
+test cells_fit_and_do_not_overlap ... ok
+test edited_button_is_checked ... ok
+test editing_changes_only_what_was_edited ... ok
+test hidden_tabs_and_parts ... ok
+test label_is_found_by_sample_and_by_colour ... ok
+test label_moves_with_the_close_button ... ok
+test narrow_panel_and_small_game_window ... ok
+test pages_show_every_button_once ... ok
+test preview_tells_what_will_happen ... ok
+test sliders_cover_the_range ... ok
+test view_survives_settings_and_bad_values ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+tests/port.rs
 running 52 tests
 test action_doesnt_close ... ok
 test all_commands ... ok
@@ -52,4 +70,4 @@ test standard_groups_follow_replies ... ok
 test timer ... ok
 test unicode ... ok
 
-test result: ok. 52 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 52 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s

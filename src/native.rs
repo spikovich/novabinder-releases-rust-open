@@ -1,6 +1,15 @@
+mod editor;
 mod form;
 mod suggest;
-use crate::{bridge::*, engine::*, model::*, prompt::Prompt};
+use crate::{
+    bridge::*,
+    edit::Place,
+    engine::*,
+    layout::{self, Area, Content, Knob, Layout, Part, View},
+    model::*,
+    prompt::Prompt,
+};
+use editor::{Editor, Subject};
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -182,6 +191,36 @@ unsafe fn label(
     SelectObject(dc, old);
     DeleteObject(f);
 }
+/// Draws text in several lines and returns the full height it needs. `shift` scrolls it.
+unsafe fn paragraph(dc: HDC, a: Area, s: &str, size: i32, shift: i32) -> i32 {
+    let face = wide("Segoe UI");
+    let f = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+    let saved = SaveDC(dc);
+    SelectObject(dc, f);
+    SetTextColor(dc, rgb(WHITE));
+    SetBkMode(dc, TRANSPARENT as _);
+    IntersectClipRect(dc, a.x, a.y, a.x + a.w, a.y + a.h);
+    let chars = wide(s);
+    let mut r = RECT {
+        left: a.x,
+        top: 0,
+        right: a.x + a.w,
+        bottom: 0,
+    };
+    let flags = DT_WORDBREAK | DT_NOPREFIX;
+    DrawTextW(dc, chars.as_ptr() as _, -1, &mut r, flags | DT_CALCRECT);
+    let height = r.bottom;
+    r = RECT {
+        left: a.x,
+        top: a.y - shift,
+        right: a.x + a.w,
+        bottom: a.y - shift + height,
+    };
+    DrawTextW(dc, chars.as_ptr() as _, -1, &mut r, flags);
+    RestoreDC(dc, saved);
+    DeleteObject(f);
+    height
+}
 const LEFT: u32 = DT_SINGLELINE | DT_VCENTER;
 const MID: u32 = LEFT | DT_CENTER;
 const WHITE: u32 = 0xf0f4fc;
@@ -285,6 +324,32 @@ impl Target {
     }
     unsafe fn active(&self) -> bool {
         GetForegroundWindow() == self.window && self.alive()
+    }
+    /// Picture of the area around a point of the window and the area's corner.
+    unsafe fn look(&self, scan: &Surface, center: (i32, i32)) -> Option<(Vec<u32>, i32, i32)> {
+        let r = rect(self.window);
+        let (w, h) = (SCAN_W as i32, SCAN_H as i32);
+        if !self.active() || r.right < w || r.bottom < h {
+            return None;
+        }
+        let x = (center.0 - w / 2).clamp(0, r.right - w);
+        let y = (center.1 - h / 2).clamp(0, r.bottom - h);
+        let at = absolute(self.window, x, y);
+        let middle = absolute(self.window, x + w / 2, y + h / 2);
+        if GetAncestor(WindowFromPoint(middle), GA_ROOT) != self.window {
+            return None;
+        }
+        let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return None;
+        }
+        let ok = BitBlt(scan.dc, 0, 0, w, h, screen, at.x, at.y, SRCCOPY);
+        ReleaseDC(null_mut(), screen);
+        if ok == 0 || GdiFlush() == 0 {
+            return None;
+        }
+        let pixels = std::slice::from_raw_parts(scan.bits, SCAN_W * SCAN_H);
+        Some((pixels.to_vec(), x, y))
     }
     unsafe fn test(&self, reader: &Surface) -> Signal {
         if !self.active() {
@@ -437,24 +502,8 @@ unsafe fn bind(reader: &Surface, force: bool) -> Result<Target, String> {
 }
 unsafe fn locate(t: &Target, p: &Profile, key: &str) -> Result<POINT, String> {
     let r = rect(t.window);
-    let pt = p
-        .points
-        .get(key)
-        .ok_or_else(|| format!("Нет точки {key}"))?;
-    let auto = positions(r.right, r.bottom);
-    let pt = if p.behavior.auto_points && pt.source == "auto" {
-        auto.get(key).unwrap_or(pt)
-    } else {
-        pt
-    };
-    if !pt.ready || !(0.0..1.0).contains(&pt.x) || !(0.0..1.0).contains(&pt.y) {
-        return Err(format!("Настрой точку {key}"));
-    }
-    Ok(absolute(
-        t.window,
-        (pt.x * r.right as f64).round() as _,
-        (pt.y * r.bottom as f64).round() as _,
-    ))
+    let (x, y) = spot(p, key, r.right, r.bottom)?;
+    Ok(absolute(t.window, x, y))
 }
 unsafe fn read_id(t: &Target, p: &Profile, mouse: bool) -> Result<String, String> {
     use windows::{
@@ -889,11 +938,34 @@ const TABS: [&str; 7] = [
     "Санкции",
     "Группы",
 ];
+/// A slider or the corner of the panel held by the mouse. The window may move or change its
+/// scale meanwhile, so the cursor is measured from where the drag began.
+#[derive(Clone, Copy)]
+enum Grip {
+    Slider(Knob, Area),
+    Corner {
+        at: (i32, i32),
+        width: i32,
+        rows: i32,
+    },
+}
 struct Panel {
     h: HWND,
     board: Surface,
     screen: Surface,
     reader: Surface,
+    scan: Surface,
+    layout: Layout,
+    editing: bool,
+    editor: Option<Editor>,
+    grip: Option<(Grip, POINT, f32)>,
+    /// Button in the preview and how far its text is scrolled / can be scrolled.
+    shown: Option<String>,
+    scroll: i32,
+    overflow: i32,
+    /// Search for the report label: next attempt, last place, times in a row.
+    seek: u64,
+    seen: ((i32, i32), u8),
     ctx: egui::Context,
     bus: Link,
     rev: u64,
@@ -940,7 +1012,86 @@ struct Panel {
     report_total: i64,
     labels: Vec<String>,
 }
+struct Buffers {
+    board: Surface,
+    screen: Surface,
+    reader: Surface,
+    scan: Surface,
+}
+impl Buffers {
+    unsafe fn new() -> Option<Self> {
+        let zoom = |n: i32| n * Knob::Scale.range().1 / 100 + 1;
+        Some(Self {
+            board: Surface::new(layout::MAX_W, layout::MAX_H)?,
+            screen: Surface::new(zoom(layout::MAX_W), zoom(layout::MAX_H))?,
+            reader: Surface::new(W as _, H as _)?,
+            scan: Surface::new(SCAN_W as _, SCAN_H as _)?,
+        })
+    }
+}
 impl Panel {
+    fn new(bus: Link, ctx: egui::Context, h: HWND, buffers: Buffers) -> Self {
+        Self {
+            bus,
+            ctx,
+            h,
+            board: buffers.board,
+            screen: buffers.screen,
+            reader: buffers.reader,
+            scan: buffers.scan,
+            layout: Layout::default(),
+            editing: false,
+            editor: None,
+            grip: None,
+            shown: None,
+            scroll: 0,
+            overflow: 0,
+            seek: 0,
+            seen: ((0, 0), 0),
+            rev: 0,
+            p: Arc::new(Profile::default()),
+            s: Settings::default(),
+            search: GameSearch::default(),
+            target: None,
+            tab_target: None,
+            gate: Default::default(),
+            admin: false,
+            manual: None,
+            reset_position: false,
+            keys: vec![],
+            timer: Default::default(),
+            clock: String::new(),
+            task: None,
+            prompt: None,
+            items: VecDeque::new(),
+            pause: false,
+            issue_at: 0,
+            slot: String::new(),
+            id: String::new(),
+            tab: 0,
+            page: 0,
+            group: 0,
+            ring: false,
+            chat: false,
+            completion: None,
+            hover: None,
+            origin: None,
+            tiles: vec![],
+            notice: String::new(),
+            until: 0,
+            hint: false,
+            session: Instant::now(),
+            next: 0,
+            seconds: 1000,
+            dirty: true,
+            prev_mode: 0,
+            scale: 1.,
+            samples: 0,
+            activity: 0,
+            report_total: 0,
+            labels: vec![],
+        }
+    }
     fn now(&self) -> u64 {
         self.session.elapsed().as_millis() as u64
     }
@@ -982,20 +1133,11 @@ impl Panel {
         self.s = b.settings.clone();
         self.rev = b.rev;
         self.labels = b.notes.clone();
-        self.scale = self.s.scale.clamp(0.8, 1.6);
+        self.scale = View::of(&self.s, &self.p.quick).scale as f32 / 100.;
         self.gate.hold = Some(self.s.hold.min(2000));
         self.dirty = true;
         let mut keys = BTreeMap::new();
-        for (k, v) in [
-            ("bind", "Ctrl+Alt+F8"),
-            ("force", "Ctrl+Alt+F6"),
-            ("num", "Ctrl+Alt+M"),
-            ("tab", "Ctrl+Alt+F5"),
-            ("ocr", "Ctrl+Alt+I"),
-            ("find", "Ctrl+Alt+Q"),
-            ("manual", "Ctrl+Alt+F7"),
-            ("escape", "Escape"),
-        ] {
+        for (k, _, v) in SERVICE {
             keys.insert(parse_key(v).unwrap(), k.into());
         }
         for (k, v) in &self.p.hotkeys {
@@ -1024,6 +1166,7 @@ impl Panel {
         if !self.s.enabled
             || self.task.is_some()
             || self.prompt.is_some()
+            || self.editing
             || !self.items.is_empty() && !self.pause
         {
             return;
@@ -1181,6 +1324,7 @@ impl Panel {
                 self.manual = Some(true);
                 self.dirty = true;
             }
+            Request::Arrange => self.set_editing(true),
             Request::Refresh => self.dirty = true,
         }
     }
@@ -1222,6 +1366,8 @@ impl Panel {
                 self.stop();
             }
             self.target = None;
+            self.editing = false;
+            self.grip = None;
             self.prompt = None;
             self.tab_target = None;
             self.manual = None;
@@ -1323,6 +1469,7 @@ impl Panel {
                 }
             }
             "popup" if self.prev_mode == 3 => self.end_completion(),
+            "popup" | "escape" if self.editing => self.set_editing(false),
             "popup" => self.manual = Some(self.prev_mode != 2),
             "ocr" => self.ocr(),
             "num" => {
@@ -1504,6 +1651,9 @@ impl Panel {
         for r in req {
             self.request(r)
         }
+        self.poll_editor();
+        self.poll_grip();
+        self.relocate(now);
         let active = self.target.is_some_and(|t| t.active());
         let mut pressed = vec![];
         for (k, key, was) in &mut self.keys {
@@ -1623,13 +1773,15 @@ impl Panel {
         let reported = self.gate.state != State::Hidden;
         let full = self.prompt.is_some()
             || self.ring
+            || self.editing
             || self.manual.unwrap_or(match self.p.quick.show.as_str() {
                 "always" => true,
                 "panel" => self.admin || reported,
                 "hotkey" => false,
                 _ => reported || self.chat,
             });
-        let mode = if !self.target.is_some_and(|t| t.active()) || !self.s.enabled {
+        let front = self.target.is_some_and(|t| t.active()) || self.editing_text();
+        let mode = if !front || !self.s.enabled {
             0
         } else if self.completion.as_ref().is_some_and(|c| c.model.visible()) {
             3
@@ -1647,7 +1799,14 @@ impl Panel {
             .position(|(l, t, w, h, _)| x >= *l && y >= *t && x < l + w && y < t + h);
         if hover != self.hover {
             self.hover = hover;
-            self.dirty = true
+            self.dirty = true;
+            // The preview stays while the cursor is on it, so that it can be scrolled.
+            let over = matches!(self.layout.at(x, y), Some((_, Part::Preview)));
+            let next = hover.map(|i| self.tiles[i].4.clone());
+            if next != self.shown && !(over && next.is_none()) {
+                self.shown = next;
+                self.scroll = 0;
+            }
         }
         if mode != self.prev_mode {
             self.prev_mode = mode;
@@ -1660,6 +1819,7 @@ impl Panel {
             self.dirty = true
         }
         if mode != 0 && self.dirty {
+            self.arrange();
             if !self.ring {
                 self.fit_panel();
             }
@@ -1711,10 +1871,7 @@ impl Panel {
             saved,
             (origin.x, origin.y),
             (r.right, r.bottom),
-            (
-                (PANEL_W as f32 * self.scale) as i32,
-                (PANEL_H as f32 * self.scale) as i32,
-            ),
+            self.extent(),
         );
         if (x, y) != (current.left, current.top)
             && SetWindowPos(
@@ -1733,6 +1890,259 @@ impl Panel {
             self.reset_position = false;
             emit(&self.bus, Event::Dock(x, y));
         }
+    }
+    /// Size of what is on screen now, in pixels.
+    fn extent(&self) -> (i32, i32) {
+        let (w, h) = if self.ring || self.prompt.is_some() || self.prev_mode == 3 {
+            (PANEL_W, PANEL_H)
+        } else {
+            (self.layout.w, self.layout.h)
+        };
+        (
+            (w as f32 * self.scale) as i32,
+            (h as f32 * self.scale) as i32,
+        )
+    }
+    unsafe fn arrange(&mut self) {
+        let v = View::of(&self.s, &self.p.quick);
+        if !v.tabs().contains(&self.tab) {
+            self.tab = 0
+        }
+        let limit = self.target.map_or((i32::MAX, i32::MAX), |t| {
+            let r = rect(t.window);
+            let fit = |n: i32| (n as f32 / self.scale) as i32;
+            (fit(r.right), fit(r.bottom))
+        });
+        let content = Content {
+            items: self.deck().len(),
+            page: self.page,
+            edit: self.editing,
+            add: matches!(self.tab, 0 | 1) || matches!(self.place(), Place::Group(_)),
+        };
+        self.layout = layout::build(&v, content, limit);
+        self.page = self.layout.page;
+    }
+    /// The list open on the panel.
+    fn place(&self) -> Place {
+        match self.tab {
+            0 => Place::Report,
+            3 => Place::Chat,
+            6 => match self.p.quick.groups.get(self.group) {
+                Some(g) => Place::Group(g.id.clone()),
+                None => Place::All,
+            },
+            _ => Place::All,
+        }
+    }
+    unsafe fn set_editing(&mut self, on: bool) {
+        if on && (self.task.is_some() || !self.items.is_empty()) {
+            self.flash("Сначала дождись конца действия");
+            return;
+        }
+        self.prompt = None;
+        self.close_ring();
+        self.end_completion();
+        self.editing = on;
+        self.grip = None;
+        self.until = 0;
+        self.dirty = true;
+        if !on {
+            self.close_editor()
+        }
+    }
+    /// Applies a change of the appearance here at once and sends it to the settings.
+    fn restyle(&mut self, save: bool, f: impl FnOnce(&mut View)) {
+        let mut v = View::of(&self.s, &self.p.quick);
+        f(&mut v);
+        v.put(&mut self.s, &mut Arc::make_mut(&mut self.p).quick);
+        self.scale = v.scale as f32 / 100.;
+        self.dirty = true;
+        if save {
+            emit(&self.bus, Event::Look(Box::new(v)));
+            self.ctx.request_repaint();
+        }
+    }
+    unsafe fn poll_grip(&mut self) {
+        let Some((grip, origin, scale)) = self.grip else {
+            return;
+        };
+        let held = down(VK_LBUTTON) && self.editing;
+        let p = pos();
+        let x = ((p.x - origin.x) as f32 / scale) as i32;
+        let y = ((p.y - origin.y) as f32 / scale) as i32;
+        if !held {
+            self.grip = None
+        }
+        self.restyle(!held, |v| match grip {
+            Grip::Slider(k, bar) => v.slide(k, bar, x),
+            Grip::Corner { at, width, rows } => {
+                let step = v.get(Knob::Button) + 5;
+                v.set(Knob::Width, (width + x - at.0) / 10 * 10);
+                v.set(
+                    Knob::Rows,
+                    rows + ((y - at.1) as f32 / step as f32).round() as i32,
+                );
+            }
+        });
+    }
+    unsafe fn press(&mut self, a: Area, part: Part, right: bool) {
+        let step = |k: Knob, sign: i32| move |v: &mut View| v.set(k, v.get(k) + sign * k.range().2);
+        let grip = |panel: &Panel, g: Grip| {
+            let mut r: RECT = zeroed();
+            GetWindowRect(panel.h, &mut r);
+            let corner = POINT {
+                x: r.left,
+                y: r.top,
+            };
+            Some((g, corner, panel.scale))
+        };
+        match part {
+            Part::Drag => {
+                ReleaseCapture();
+                SendMessageW(
+                    self.h,
+                    WM_NCLBUTTONDOWN,
+                    HTCAPTION as _,
+                    GetMessagePos() as _,
+                );
+                let mut r = zeroed();
+                if GetWindowRect(self.h, &mut r) != 0 {
+                    emit(&self.bus, Event::Dock(r.left, r.top));
+                }
+            }
+            Part::Gear => self.set_editing(!self.editing),
+            Part::Menu => self.focus(0),
+            Part::Fold => {
+                self.manual = Some(self.prev_mode != 2);
+                if self.editing {
+                    self.set_editing(false)
+                }
+            }
+            Part::Tab(i) => {
+                self.tab = i;
+                self.page = 0
+            }
+            Part::Prev => self.turn(-1),
+            Part::Next => self.turn(1),
+            Part::Group => {
+                let n = self.p.quick.groups.len();
+                if n == 0 {
+                    return;
+                }
+                if right && self.editing {
+                    let g = &self.p.quick.groups[self.group.min(n - 1)];
+                    let subject = Subject::Group(g.id.clone(), g.title.clone());
+                    self.open_editor(subject);
+                    return;
+                }
+                if self.tab == 6 {
+                    self.group = (self.group + 1) % n
+                }
+                self.tab = 6;
+                self.page = 0
+            }
+            Part::Id => self.ocr(),
+            Part::Timer => self.request(Request::Timer),
+            Part::Find => self.focus(99),
+            Part::Add => {
+                let b = Button {
+                    title: String::new(),
+                    ..Default::default()
+                };
+                self.open_editor(Subject::Button(Box::new(b), self.place()))
+            }
+            Part::NewGroup => self.open_editor(Subject::Group(uid(), String::new())),
+            Part::Less(k) => self.restyle(true, step(k, -1)),
+            Part::More(k) => self.restyle(true, step(k, 1)),
+            Part::Bar(k) => self.grip = grip(self, Grip::Slider(k, a)),
+            Part::Corner => {
+                let v = View::of(&self.s, &self.p.quick);
+                self.grip = grip(
+                    self,
+                    Grip::Corner {
+                        at: self.mouse(),
+                        width: self.layout.w,
+                        rows: v.get(Knob::Rows),
+                    },
+                )
+            }
+            Part::Switch(f) => self.restyle(true, |v| v.flip(f)),
+            Part::Show => self.restyle(true, View::next_show),
+            Part::AutoSize => {
+                let h = self.target.map_or(1080, |t| rect(t.window).bottom);
+                self.restyle(true, |v| v.auto_size(h))
+            }
+            Part::AutoPlace => self.reset_position = true,
+            Part::Done => self.set_editing(false),
+            Part::Tile(_) | Part::Preview | Part::Name(_) | Part::Hint => {}
+        }
+    }
+    fn turn(&mut self, delta: isize) {
+        self.shown = None;
+        self.change(delta)
+    }
+    /// Keeps the report label after the game window changes its size and, if allowed, finds
+    /// the label without the user. Any doubt leaves everything as it was: no label, no input.
+    unsafe fn relocate(&mut self, now: u64) {
+        if now < self.seek || self.task.is_some() {
+            return;
+        }
+        self.seek = now + 500;
+        let Some(mut t) = self.target.filter(|t| t.active()) else {
+            return;
+        };
+        let r = rect(t.window);
+        let resized = (r.right, r.bottom) != (t.w, t.h);
+        let center = match (&t.base, resized) {
+            (Some(_), true) => label_after_resize(
+                &self.p,
+                (t.left + W as i32 / 2, t.top + H as i32 / 2),
+                (t.w, t.h),
+                (r.right, r.bottom),
+            ),
+            (None, _) => {
+                if resized {
+                    (t.w, t.h) = (r.right, r.bottom);
+                    self.target = Some(t);
+                }
+                if !self.s.auto_report {
+                    return;
+                }
+                spot(&self.p, "menu_close", r.right, r.bottom).ok()
+            }
+            _ => return,
+        };
+        let found = center
+            .and_then(|c| t.look(&self.scan, c))
+            .and_then(|(img, x, y)| {
+                let (dx, dy) = find_patch(&img, t.base.as_ref())?;
+                Some((x + dx as i32, y + dy as i32))
+            });
+        let Some(place) = found else {
+            self.seen.1 = 0;
+            return;
+        };
+        // The world behind the interface moves, a button stays where it is.
+        if self.seen.0 != place {
+            self.seen = (place, 0);
+        }
+        self.seen.1 += 1;
+        if self.seen.1 < if t.base.is_some() { 2 } else { 4 } {
+            return;
+        }
+        self.seen.1 = 0;
+        let at = absolute(t.window, place.0, place.1);
+        let Some(base) = self.reader.grab(at.x, at.y).filter(valid_patch) else {
+            return;
+        };
+        let new = t.base.replace(base).is_none();
+        (t.left, t.top, t.w, t.h) = (place.0, place.1, r.right, r.bottom);
+        self.target = Some(t);
+        self.log(if new {
+            "Метка репорта найдена автоматически"
+        } else {
+            "Метка репорта найдена после смены размера окна"
+        });
     }
     unsafe fn mouse(&self) -> (i32, i32) {
         let p = inside(self.h);
@@ -1771,9 +2181,6 @@ impl Panel {
         a.retain(|i| self.p.get(i).is_some());
         a
     }
-    fn per_page(&self) -> usize {
-        self.p.quick.columns.clamp(1, 4) * 4
-    }
     fn change(&mut self, delta: isize) {
         if self.prev_mode == 3 {
             if let Some(keys) = &mut self.completion {
@@ -1787,7 +2194,14 @@ impl Panel {
             self.dirty = true;
             return;
         }
-        let pages = self.deck().len().div_ceil(self.per_page()).max(1);
+        // A long text is scrolled to its end first, then the pages are turned.
+        let next = (self.scroll + delta as i32 * 20).clamp(0, self.overflow);
+        if self.shown.is_some() && next != self.scroll {
+            self.scroll = next;
+            self.dirty = true;
+            return;
+        }
+        let pages = self.layout.pages.max(1);
         self.page = ((self.page as isize + delta).rem_euclid(pages as isize)) as usize;
         self.dirty = true
     }
@@ -1809,49 +2223,20 @@ impl Panel {
             }
             return;
         }
-        if self.prev_mode == 1 || !self.ring && y < 40 {
-            if x > 460 {
-                self.manual = Some(self.prev_mode != 2)
-            } else if x > 400 {
-                self.focus(0)
-            } else {
-                ReleaseCapture();
-                SendMessageW(
-                    self.h,
-                    WM_NCLBUTTONDOWN,
-                    HTCAPTION as _,
-                    GetMessagePos() as _,
-                );
-                let mut r = zeroed();
-                if GetWindowRect(self.h, &mut r) != 0 {
-                    emit(&self.bus, Event::Dock(r.left, r.top));
-                }
-            }
-            return;
-        }
-        if !self.ring && y >= 42 && y < 76 {
-            self.tab = ((x.max(0) / 73) as usize).min(6);
-            self.page = 0;
-            return;
-        }
-        if !self.ring && y > 306 {
-            match x {
-                0..=50 => self.change(-1),
-                51..=105 => self.change(1),
-                106..=273 => {
-                    if !self.p.quick.groups.is_empty() {
-                        if self.tab == 6 {
-                            self.group = (self.group + 1) % self.p.quick.groups.len()
-                        }
-                        self.tab = 6;
-                        self.page = 0
+        if !self.ring {
+            match self.layout.at(x, y) {
+                Some((_, Part::Tile(_))) | None => {}
+                Some((a, part)) => {
+                    // Only the header is on screen when the panel is folded.
+                    if self.prev_mode == 2 || a.y == 0 {
+                        self.press(a, part, right)
                     }
+                    return;
                 }
-                274..=355 => self.ocr(),
-                356..=434 => self.request(Request::Timer),
-                _ => self.focus(99),
             }
-            return;
+            if self.prev_mode == 1 {
+                return;
+            }
         }
         let id = self
             .tiles
@@ -1861,219 +2246,242 @@ impl Panel {
         if self.ring {
             self.close_ring()
         }
-        if let Some(id) = id {
+        let Some(id) = id else { return };
+        if !self.editing {
             self.trigger(&id, right)
+        } else if let Some(b) = self.p.get(&id).cloned() {
+            self.open_editor(Subject::Button(Box::new(b), self.place()))
+        }
+    }
+    /// Draws the current state into the buffer and returns its size. No window is needed.
+    unsafe fn paint(&mut self, mode: u8) -> (i32, i32) {
+        let dc = self.board.dc;
+        let ac = [0x63dbbf, 0x8bb6ff, 0xf6bb5e, 0xc7a0ff, 0xf994a7, 0xb5e070][self.s.theme % 6];
+        self.tiles.clear();
+        if let Some(keys) = self.completion.as_ref().filter(|_| mode == 3) {
+            fill(dc, 0, 0, PANEL_W, PANEL_H, DARK);
+            fill(dc, 0, 0, 4, PANEL_H, ac);
+            return (PANEL_W, keys.draw(dc, ac));
+        }
+        if let Some(prompt) = &self.prompt {
+            fill(dc, 0, 0, 4, PANEL_H, ac);
+            self.draw_prompt(prompt, ac);
+            return (PANEL_W, PANEL_H);
+        }
+        if self.ring && mode == 2 {
+            self.paint_ring(ac);
+            return (PANEL_W, PANEL_H);
+        }
+        let w = self.layout.w;
+        let h = if mode == 1 { 40 } else { self.layout.h };
+        fill(dc, 0, 0, w, h, DARK);
+        fill(dc, 0, 0, 4, h, ac);
+        let view = View::of(&self.s, &self.p.quick);
+        let size = |n: i32| n * view.look.text / 100;
+        let deck = self.deck();
+        for (a, part) in self.layout.cells.clone() {
+            // The folded panel is just its header.
+            if mode == 1 && a.y != 0 {
+                continue;
+            }
+            // Plate: background, caption, colour of the caption.
+            let plate = |bg: u32, s: &str, color: u32| {
+                fill(dc, a.x, a.y, a.w, a.h, bg);
+                label(dc, a.x + 3, a.y, a.w - 6, a.h, s, color, 14, true, MID);
+            };
+            let bare = |s: &str, color: u32, px: i32, bold: bool, flags: u32| {
+                label(dc, a.x, a.y, a.w, a.h, s, color, px, bold, flags)
+            };
+            match part {
+                Part::Drag => {
+                    let title = self.caption(&view);
+                    label(dc, 14, 0, a.w - 18, a.h, &title, ac, 16, true, LEFT);
+                }
+                Part::Gear => {
+                    let color = if self.editing { ac } else { GRAY };
+                    bare("⚙", color, 19, false, MID)
+                }
+                Part::Menu => bare("Меню", GRAY, 14, true, MID),
+                Part::Fold => bare(if mode == 1 { "+" } else { "−" }, WHITE, 22, true, MID),
+                Part::Tab(i) => {
+                    let on = i == self.tab;
+                    fill(dc, a.x, a.y, a.w, a.h, if on { 0x35475e } else { 0x202c40 });
+                    bare(TABS[i], if on { ac } else { WHITE }, 13, true, MID);
+                }
+                Part::Tile(i) => {
+                    let Some(b) = deck.get(i).and_then(|k| self.p.get(k)).cloned() else {
+                        continue;
+                    };
+                    self.paint_tile(a, &b, ac, size(15));
+                }
+                Part::Add => {
+                    fill(dc, a.x, a.y, a.w, a.h, 0x1b2434);
+                    bare("+ Добавить", GRAY, size(15), false, MID)
+                }
+                Part::Preview => self.paint_preview(a, ac, &size),
+                Part::Prev => plate(0x243044, "‹", ac),
+                Part::Next => plate(0x243044, "›", ac),
+                Part::Group => {
+                    let g = self.p.quick.groups.get(self.group);
+                    plate(0x243044, g.map_or("Группы", |g| g.title.as_str()), ac)
+                }
+                Part::Id if self.id.is_empty() => plate(0x243044, "ID", ac),
+                Part::Id => plate(0x243044, &self.id, ac),
+                Part::Timer => plate(0x243044, "Таймер", ac),
+                Part::Find => plate(0x243044, "Поиск", ac),
+                Part::Name(k) => {
+                    let name = layout::KNOBS.iter().find(|x| x.0 == k).map_or("", |x| x.1);
+                    bare(name, GRAY, 13, false, LEFT)
+                }
+                Part::Less(_) => plate(0x243044, "−", WHITE),
+                Part::More(_) => plate(0x243044, "+", WHITE),
+                Part::Bar(k) => {
+                    let (lo, hi, _) = k.range();
+                    let value = view.get(k);
+                    let done = a.w * (value - lo) / (hi - lo);
+                    fill(dc, a.x, a.y, a.w, a.h, 0x1b2434);
+                    fill(dc, a.x, a.y, done, a.h, 0x35475e);
+                    let unit = matches!(k, Knob::Scale | Knob::Text | Knob::Opacity);
+                    let text = format!("{value}{}", if unit { " %" } else { "" });
+                    bare(&text, WHITE, 13, true, MID)
+                }
+                Part::Switch(f) => {
+                    let on = view.flag(f);
+                    let name = layout::FLAGS.iter().find(|x| x.0 == f).map_or("", |x| x.1);
+                    let mark = if on { "✓ " } else { "" };
+                    let (bg, color) = if on { (0x35475e, ac) } else { (0x1b2434, GRAY) };
+                    plate(bg, &format!("{mark}{name}"), color)
+                }
+                Part::Show => plate(0x243044, &format!("Показ: {}", view.show_name()), WHITE),
+                Part::NewGroup => plate(0x243044, "+ Группа", WHITE),
+                Part::AutoSize => plate(0x243044, "Авторазмер", WHITE),
+                Part::AutoPlace => plate(0x243044, "Автопозиция", WHITE),
+                Part::Done => plate(ac, "Готово", DARK),
+                Part::Hint => bare(
+                    "Нажми на кнопку для правки. ПКМ по группе внизу — имя.",
+                    GRAY,
+                    13,
+                    false,
+                    LEFT,
+                ),
+                Part::Corner => {
+                    for i in 0..3 {
+                        let d = 4 + i * 4;
+                        fill(dc, a.x + a.w - 4, a.y + a.h - d, 2, 2, GRAY);
+                        fill(dc, a.x + a.w - d, a.y + a.h - 4, 2, 2, GRAY);
+                    }
+                }
+            }
+        }
+        (w, h)
+    }
+    fn caption(&self, view: &View) -> String {
+        if self.until > 0 {
+            return self.notice.clone();
+        }
+        if self.editing {
+            return match self.target {
+                Some(t) => format!("ПРАВКА   /   игра {} × {}", t.w, t.h),
+                None => "ПРАВКА".into(),
+            };
+        }
+        if !self.items.is_empty() {
+            let state = if self.pause {
+                "пауза"
+            } else {
+                "идёт выдача"
+            };
+            return format!("Очередь  {}  •  {state}", self.items.len());
+        }
+        // The way of sending goes first: a narrow header cuts the end of the line.
+        let send = if self.s.send {
+            "Enter"
+        } else {
+            "вставка"
+        };
+        let mut s = format!("NOVA  /  {}  •  {send}", self.report_total);
+        if view.look.timer {
+            s.push_str(&format!("  •  {}", self.clock))
+        }
+        s
+    }
+    unsafe fn paint_tile(&mut self, a: Area, b: &Button, ac: u32, size: i32) {
+        let dc = self.board.dc;
+        let hot = self.hover == Some(self.tiles.len());
+        self.tiles.push((a.x, a.y, a.w, a.h, b.id.clone()));
+        let plain = if b.kind == "punish" {
+            0x513039
+        } else {
+            0x253349
+        };
+        let bg = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(plain);
+        fill(dc, a.x, a.y, a.w, a.h, if hot { 0x345562 } else { bg });
+        if hot {
+            fill(dc, a.x, a.y, 3, a.h, ac)
+        }
+        let t = if b.hotkey.is_empty() {
+            b.title.clone()
+        } else {
+            format!("{}  ·  {}", b.title, b.hotkey)
+        };
+        label(dc, a.x + 6, a.y, a.w - 12, a.h, &t, WHITE, size, true, MID);
+    }
+    unsafe fn paint_ring(&mut self, ac: u32) {
+        let dc = self.board.dc;
+        fill(dc, 0, 0, PANEL_W, PANEL_H, DARK);
+        label(dc, 167, 140, 176, 34, "NOVA", ac, 21, true, MID);
+        let hint = "Выбери действие";
+        label(dc, 159, 175, 192, 32, hint, WHITE, 15, false, MID);
+        for (i, k) in self.deck().iter().enumerate() {
+            let Some(b) = self.p.get(k).cloned() else {
+                continue;
+            };
+            let angle = i as f64 * std::f64::consts::TAU / 8.;
+            let a = Area {
+                x: 182 + (angle.sin() * 178.) as i32,
+                y: 151 - (angle.cos() * 140.) as i32,
+                w: 146,
+                h: 47,
+            };
+            self.paint_tile(a, &b, ac, 15);
+        }
+    }
+    unsafe fn paint_preview(&mut self, a: Area, ac: u32, size: &dyn Fn(i32) -> i32) {
+        let dc = self.board.dc;
+        let Some(b) = self.shown.as_ref().and_then(|k| self.p.get(k)) else {
+            self.overflow = 0;
+            let hint = format!(
+                "{} / {}     ЛКМ выполнить     ПКМ проверить     F7 панель",
+                self.layout.page + 1,
+                self.layout.pages
+            );
+            label(dc, a.x, a.y, a.w, a.h, &hint, GRAY, size(14), false, LEFT);
+            return;
+        };
+        let (head, body) = describe(b, &self.p, &self.s, &self.id);
+        label(dc, a.x, a.y, a.w, 20, &head, ac, 13, true, LEFT);
+        let text = Area {
+            y: a.y + 20,
+            w: a.w - 8,
+            h: a.h - 20,
+            ..a
+        };
+        // An empty area only measures: the scroll may be too far after a change of the width.
+        let height = paragraph(dc, Area { h: 0, ..text }, &body, size(15), 0);
+        self.overflow = (height - text.h).max(0);
+        self.scroll = self.scroll.min(self.overflow);
+        paragraph(dc, text, &body, size(15), self.scroll);
+        if self.overflow > 0 {
+            let bar = (text.h * text.h / height).max(8);
+            let y = text.y + (text.h - bar) * self.scroll.min(self.overflow) / self.overflow;
+            fill(dc, a.x + a.w - 3, text.y, 3, text.h, 0x243044);
+            fill(dc, a.x + a.w - 3, y, 3, bar, ac);
         }
     }
     unsafe fn draw(&mut self, mode: u8) {
-        let dc = self.board.dc;
-        let ac = [0x63dbbf, 0x8bb6ff, 0xf6bb5e, 0xc7a0ff, 0xf994a7, 0xb5e070][self.s.theme % 6];
-        let mut hh = if mode == 1 { 40 } else { PANEL_H };
-        fill(dc, 0, 0, PANEL_W, hh, DARK);
-        fill(dc, 0, 0, 4, hh, ac);
-        let title = if self.until > 0 {
-            self.notice.clone()
-        } else if !self.items.is_empty() {
-            format!(
-                "Очередь  {}  •  {}",
-                self.items.len(),
-                if self.pause {
-                    "пауза"
-                } else {
-                    "идёт выдача"
-                }
-            )
-        } else {
-            format!(
-                "NOVA   /   {}   •   {}   •   {}",
-                self.report_total,
-                self.clock,
-                if self.s.send {
-                    "Enter"
-                } else {
-                    "вставка"
-                }
-            )
-        };
-        label(dc, 14, 0, 382, 40, &title, ac, 16, true, LEFT);
-        label(dc, 400, 0, 57, 40, "Меню", GRAY, 14, true, MID);
-        label(
-            dc,
-            460,
-            0,
-            49,
-            40,
-            if mode == 1 { "+" } else { "−" },
-            WHITE,
-            22,
-            true,
-            MID,
-        );
-        self.tiles.clear();
-        if let Some(keys) = self.completion.as_ref().filter(|_| mode == 3) {
-            fill(dc, 4, 0, PANEL_W - 4, hh, DARK);
-            hh = keys.draw(dc, ac);
-        } else if let Some(prompt) = &self.prompt {
-            self.draw_prompt(prompt, ac);
-        } else if mode == 2 {
-            let deck = self.deck();
-            let n = self.per_page();
-            let cols = self.p.quick.columns.clamp(1, 4);
-            let pages = deck.len().div_ceil(n).max(1);
-            if !self.ring {
-                self.page = self.page.min(pages - 1);
-                for (i, name) in TABS.iter().enumerate() {
-                    let l = i as i32 * 73;
-                    fill(
-                        dc,
-                        l,
-                        42,
-                        71,
-                        32,
-                        if i == self.tab { 0x35475e } else { 0x202c40 },
-                    );
-                    label(
-                        dc,
-                        l,
-                        42,
-                        71,
-                        32,
-                        name,
-                        if i == self.tab { ac } else { WHITE },
-                        13,
-                        true,
-                        MID,
-                    );
-                }
-            } else {
-                fill(dc, 0, 0, PANEL_W, hh, DARK);
-                label(dc, 167, 140, 176, 34, "NOVA", ac, 21, true, MID);
-                label(
-                    dc,
-                    159,
-                    175,
-                    192,
-                    32,
-                    "Выбери действие",
-                    WHITE,
-                    15,
-                    false,
-                    MID,
-                );
-            }
-            let skip = if self.ring { 0 } else { n * self.page };
-            for (i, k) in deck
-                .iter()
-                .skip(skip)
-                .take(if self.ring { 8 } else { n })
-                .enumerate()
-            {
-                let Some(b) = self.p.get(k) else { continue };
-                let (l, y, w, h) = if self.ring {
-                    let a = i as f64 * std::f64::consts::TAU / 8.;
-                    (
-                        182 + (a.sin() * 178.) as i32,
-                        151 - (a.cos() * 140.) as i32,
-                        146,
-                        47,
-                    )
-                } else {
-                    let width = 494 / cols as i32;
-                    (
-                        10 + (i % cols) as i32 * width,
-                        82 + (i / cols) as i32 * 44,
-                        width - 5,
-                        39,
-                    )
-                };
-                self.tiles.push((l, y, w, h, k.clone()));
-                let bg = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(
-                    if b.kind == "punish" {
-                        0x513039
-                    } else {
-                        0x253349
-                    },
-                );
-                let hot = self.hover == Some(i);
-                fill(dc, l, y, w, h, if hot { 0x345562 } else { bg });
-                if hot {
-                    fill(dc, l, y, 3, h, ac)
-                }
-                let t = if b.hotkey.is_empty() {
-                    b.title.clone()
-                } else {
-                    format!("{}  ·  {}", b.title, b.hotkey)
-                };
-                label(dc, l + 6, y, w - 12, h, &t, WHITE, 15, true, MID);
-            }
-            if !self.ring {
-                let preview = self
-                    .hover
-                    .and_then(|i| self.tiles.get(i))
-                    .and_then(|r| self.p.get(&r.4))
-                    .map(|b| {
-                        if b.kind == "reply" {
-                            render(&b.text, &self.p, &self.id)
-                        } else {
-                            format!("{}  {}", b.hint, b.text)
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{} / {}     ЛКМ выполнить     ПКМ проверить     F7 панель",
-                            self.page + 1,
-                            pages
-                        )
-                    });
-                label(
-                    dc,
-                    12,
-                    258,
-                    486,
-                    46,
-                    &preview,
-                    GRAY,
-                    15,
-                    false,
-                    DT_WORDBREAK,
-                );
-                let group = self
-                    .p
-                    .quick
-                    .groups
-                    .get(self.group)
-                    .map(|g| g.title.as_str())
-                    .unwrap_or("Группы");
-                for (l, w, c) in [
-                    (9, 42, "‹"),
-                    (54, 44, "›"),
-                    (105, 161, group),
-                    (273, 78, "ID"),
-                    (355, 78, "Таймер"),
-                    (438, 63, "Поиск"),
-                ] {
-                    fill(dc, l, 309, w, 33, 0x243044);
-                    label(
-                        dc,
-                        l,
-                        309,
-                        w,
-                        33,
-                        if l == 273 && !self.id.is_empty() {
-                            &self.id
-                        } else {
-                            c
-                        },
-                        ac,
-                        14,
-                        true,
-                        MID,
-                    )
-                }
-            }
-        }
+        let (ww, hh) = self.paint(mode);
         let (w, h) = (
-            (PANEL_W as f32 * self.scale) as i32,
+            (ww as f32 * self.scale) as i32,
             (hh as f32 * self.scale) as i32,
         );
         StretchBlt(
@@ -2085,7 +2493,7 @@ impl Panel {
             self.board.dc,
             0,
             0,
-            PANEL_W,
+            ww,
             hh,
             SRCCOPY,
         );
@@ -2127,14 +2535,11 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
         error("Ошибка регистрации игрового окна");
         return;
     }
-    let (Some(board), Some(screen), Some(reader)) = (
-        Surface::new(PANEL_W, PANEL_H),
-        Surface::new(PANEL_W * 2, PANEL_H * 2),
-        Surface::new(W as _, H as _),
-    ) else {
+    let Some(buffers) = Buffers::new() else {
         error("Ошибка буфера");
         return;
     };
+    editor::Editor::register();
     let mut dock = {
         let b = bus.lock().unwrap();
         POINT {
@@ -2163,63 +2568,17 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
         error("Не удалось создать игровое окно");
         return;
     }
-    SetWindowLongPtrW(h, GWLP_USERDATA, screen.dc as _);
-    let mut panel = Panel {
-        bus,
-        ctx,
-        h,
-        board,
-        screen,
-        reader,
-        rev: 0,
-        p: Arc::new(Profile::default()),
-        s: Settings::default(),
-        search: GameSearch::default(),
-        target: None,
-        tab_target: None,
-        gate: Default::default(),
-        admin: false,
-        manual: None,
-        reset_position: false,
-        keys: vec![],
-        timer: Default::default(),
-        clock: String::new(),
-        task: None,
-        prompt: None,
-        items: VecDeque::new(),
-        pause: false,
-        issue_at: 0,
-        slot: String::new(),
-        id: String::new(),
-        tab: 0,
-        page: 0,
-        group: 0,
-        ring: false,
-        chat: false,
-        completion: None,
-        hover: None,
-        origin: None,
-        tiles: vec![],
-        notice: String::new(),
-        until: 0,
-        hint: false,
-        session: Instant::now(),
-        next: 0,
-        seconds: 1000,
-        dirty: true,
-        prev_mode: 0,
-        scale: 1.,
-        samples: 0,
-        activity: 0,
-        report_total: 0,
-        labels: vec![],
-    };
+    SetWindowLongPtrW(h, GWLP_USERDATA, buffers.screen.dc as _);
+    let mut panel = Panel::new(bus, ctx, h, buffers);
     let mut m: MSG = zeroed();
     if SetTimer(h, 1, 25, None) == 0 {
         error("Не удалось запустить таймер");
         return;
     }
     while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        if panel.editor.as_ref().is_some_and(|e| e.message(&m)) {
+            continue;
+        }
         match m.message {
             WM_TIMER => {
                 if !panel.tick() {
@@ -2274,6 +2633,98 @@ mod tests {
                 .run(3000, &target, &profile, null_mut(), &reader)
                 .is_err());
             assert_eq!(task.ops.len(), 1);
+        }
+    }
+
+    /// Set NOVA_DUMP to a folder to get the pictures as page_*.ppm.
+    unsafe fn dump(panel: &mut Panel, name: &str) -> usize {
+        panel.arrange();
+        let mode = if name == "folded" { 1 } else { 2 };
+        let (w, h) = panel.paint(mode);
+        assert!((1..=layout::MAX_W).contains(&w) && (1..=layout::MAX_H).contains(&h));
+        GdiFlush();
+        let all = (layout::MAX_W * layout::MAX_H) as usize;
+        let bits = std::slice::from_raw_parts(panel.board.bits, all);
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        let mut colours = std::collections::HashSet::new();
+        for row in bits.chunks_exact(layout::MAX_W as usize).take(h as usize) {
+            for c in &row[..w as usize] {
+                colours.insert(c & 0xffffff);
+                out.extend([(c >> 16) as u8, (c >> 8) as u8, *c as u8]);
+            }
+        }
+        if let Ok(dir) = std::env::var("NOVA_DUMP") {
+            let file = std::path::Path::new(&dir).join(format!("panel_{name}.ppm"));
+            std::fs::write(file, out).unwrap();
+        }
+        colours.len()
+    }
+
+    #[test]
+    fn panel_renders_without_a_window() {
+        let bus = Bus::start(&Data::default());
+        unsafe {
+            let buffers = Buffers::new().unwrap();
+            let mut panel = Panel::new(bus, egui::Context::default(), null_mut(), buffers);
+            panel.refresh();
+            panel.until = 0;
+            panel.clock = "Таймер  05:00".into();
+            assert!(dump(&mut panel, "folded") > 3);
+            panel.tab = 6;
+            assert!(dump(&mut panel, "groups") > 10);
+            panel.shown = Some("r_taken".into());
+            panel.hover = Some(0);
+            dump(&mut panel, "preview");
+            assert_eq!(panel.overflow, 0);
+            panel.editing = true;
+            dump(&mut panel, "edit");
+            panel.editing = false;
+
+            // A long text can be scrolled to its end, after that the wheel turns pages.
+            let p = Arc::make_mut(&mut panel.p);
+            p.buttons
+                .iter_mut()
+                .find(|b| b.id == "r_taken")
+                .unwrap()
+                .text = "слово ".repeat(120);
+            dump(&mut panel, "long");
+            assert!(panel.overflow > 0);
+            while panel.scroll < panel.overflow {
+                panel.change(1);
+                assert_eq!(panel.page, 0);
+            }
+            dump(&mut panel, "scrolled");
+            panel.tab = 1;
+            panel.arrange();
+            panel.change(1);
+            assert_eq!(panel.page, 1);
+
+            panel.tab = 6;
+            panel.page = 0;
+            panel.editing = true;
+            dump(&mut panel, "edit_long");
+            panel.restyle(true, |v| {
+                v.set(Knob::Width, layout::MAX_W);
+                v.set(Knob::Columns, 5);
+                v.set(Knob::Rows, 2);
+                v.flip(layout::Flag::Punish);
+            });
+            assert_eq!(panel.s.look.width, layout::MAX_W);
+            let far = panel.scroll;
+            assert!(matches!(
+                panel.bus.lock().unwrap().events.last(),
+                Some(Event::Look(_))
+            ));
+            dump(&mut panel, "edit_wide");
+            assert!(panel.scroll < far && panel.scroll == panel.overflow);
+            panel.restyle(false, |v| {
+                v.set(Knob::Width, layout::MIN_W);
+                v.set(Knob::Text, 130);
+            });
+            dump(&mut panel, "edit_narrow");
+            panel.editing = false;
+            panel.ring = true;
+            dump(&mut panel, "ring");
         }
     }
 

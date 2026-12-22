@@ -37,6 +37,102 @@ pub fn render(s: &str, p: &Profile, id: &str) -> String {
         .trim()
         .to_owned()
 }
+fn reply_text(b: &Button, p: &Profile, id: &str) -> String {
+    let prefix = if p.behavior.prefix_all {
+        &p.behavior.reply_prefix
+    } else {
+        ""
+    };
+    render(&format!("{prefix} {}", b.text), p, id)
+}
+/// What a button is going to do: a line about the way it runs and the text itself.
+pub fn describe(b: &Button, p: &Profile, s: &Settings, id: &str) -> (String, String) {
+    let send = s.send && b.send;
+    let own = matches!(b.kind.as_str(), "click" | "steps");
+    let point = |k: &str| {
+        let name = p.points.get(k).map(|x| x.name.clone());
+        name.filter(|n| !n.is_empty()).unwrap_or_else(|| k.into())
+    };
+    let mut head = match b.kind.as_str() {
+        "click" => "Нажатие в игре".to_owned(),
+        "steps" => format!("Макрос • шагов: {}", b.steps.len()),
+        kind => {
+            let what = if kind == "reply" {
+                "Ответ"
+            } else {
+                "Команда"
+            };
+            let how = match (send, b.send) {
+                (true, _) => "отправка сразу",
+                (_, true) => "без Enter, отправка выключена",
+                _ => "только вставка",
+            };
+            format!("{what} • {how}")
+        }
+    };
+    if !b.after.is_empty() && (send || own) {
+        let list: Vec<String> = b
+            .after
+            .iter()
+            .map(|x| match (x.title.trim(), x.kind.as_str()) {
+                ("", "click") => point(&x.point),
+                ("", _) => x.text.chars().take(24).collect(),
+                (title, _) => title.to_owned(),
+            })
+            .collect();
+        head.push_str(&format!(" • затем: {}", list.join(", ")));
+    }
+    let body = match b.kind.as_str() {
+        "reply" => reply_text(b, p, id),
+        "chat" => render(&b.text, p, id),
+        "click" => point(&b.point),
+        "steps" => b.hint.clone(),
+        _ => {
+            let line = compose(b, true).map(|v| v.join("  →  "));
+            let line = line.unwrap_or_else(|_| b.text.clone());
+            if b.hint.is_empty() {
+                line
+            } else {
+                format!("{line}   —   {}", b.hint)
+            }
+        }
+    };
+    (head, body)
+}
+/// Position of a point in a game window of the given size.
+pub fn spot(p: &Profile, key: &str, w: i32, h: i32) -> Result<(i32, i32), String> {
+    let pt = p
+        .points
+        .get(key)
+        .ok_or_else(|| format!("Нет точки {key}"))?;
+    let auto = positions(w, h);
+    let pt = if p.behavior.auto_points && pt.source == "auto" {
+        auto.get(key).unwrap_or(pt)
+    } else {
+        pt
+    };
+    if !pt.ready || !(0.0..1.0).contains(&pt.x) || !(0.0..1.0).contains(&pt.y) {
+        return Err(format!("Настрой точку {key}"));
+    }
+    Ok((
+        (pt.x * w as f64).round() as _,
+        (pt.y * h as f64).round() as _,
+    ))
+}
+/// Where to look for the report label after the window has changed its size. The label is
+/// kept at the same distance from the "Закрыть" button.
+pub fn label_after_resize(
+    p: &Profile,
+    label: (i32, i32),
+    old: (i32, i32),
+    new: (i32, i32),
+) -> Option<(i32, i32)> {
+    let was = spot(p, "menu_close", old.0, old.1).ok()?;
+    let now = spot(p, "menu_close", new.0, new.1).ok()?;
+    let (dx, dy) = (label.0 - was.0, label.1 - was.1);
+    // A label taken from something else has no known place in the new window.
+    (dx.abs() <= 150 && dy.abs() <= 60).then_some((now.0 + dx, now.1 + dy))
+}
 pub fn check(v: &Param) -> Result<(), String> {
     let s = v.value.trim();
     let valid = match v.kind.as_str() {
@@ -157,12 +253,7 @@ pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, 
                     a.push(Op::Key("Ctrl+A".into()));
                     a.push(Op::Wait(30))
                 }
-                let prefix = if p.behavior.prefix_all {
-                    &p.behavior.reply_prefix
-                } else {
-                    ""
-                };
-                let txt = render(&format!("{prefix} {}", b.text), p, id);
+                let txt = reply_text(b, p, id);
                 if txt.is_empty() {
                     return Err("Нет текста ответа".into());
                 }
@@ -339,6 +430,39 @@ pub fn matches_patch(base: &Patch, p: &Patch) -> bool {
         && (hit * 100 >= n * 53 || (n > N / 2 && total >= 45) || (n < N / 2 && total > N / 2))
 }
 
+pub const SCAN_W: usize = 192;
+pub const SCAN_H: usize = 54;
+/// Looks for the report button in a SCAN_W × SCAN_H picture. With a sample it finds the same
+/// button, without one the place with the most yellow. Returns the corner of the patch.
+pub fn find_patch(img: &[u32], sample: Option<&Patch>) -> Option<(usize, usize)> {
+    if img.len() != SCAN_W * SCAN_H {
+        return None;
+    }
+    let mut best = None;
+    let mut top = 0;
+    let mut p: Patch = [0; N];
+    for y in (0..=SCAN_H - H).step_by(2) {
+        for x in (0..=SCAN_W - W).step_by(2) {
+            for (row, line) in p.chunks_exact_mut(W).enumerate() {
+                let from = (y + row) * SCAN_W + x;
+                line.copy_from_slice(&img[from..from + W]);
+            }
+            let score = match sample {
+                Some(s) if matches_patch(s, &p) => {
+                    let same = |(a, b): (&u32, &u32)| gold(*a) == gold(*b);
+                    s.iter().zip(&p).filter(|v| same(*v)).count()
+                }
+                None if valid_patch(&p) => p.iter().filter(|&&c| gold(c)).count(),
+                _ => 0,
+            };
+            if score > top {
+                top = score;
+                best = Some((x, y))
+            }
+        }
+    }
+    best
+}
 pub fn changed(a: &[u32], b: &[u32]) -> usize {
     a.iter()
         .zip(b)

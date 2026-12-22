@@ -1,7 +1,8 @@
 use crate::{
     bridge::*,
-    engine,
+    edit, engine,
     kit::{self, card, icon, pick, primary, text, titled},
+    layout::{self, Knob, View},
     model::*,
     storage::{self, Import},
 };
@@ -228,6 +229,21 @@ impl Desk {
     fn sync(&self) {
         self.bus.lock().unwrap().update(&self.d)
     }
+    /// The profile could have been switched since the panel made the change.
+    fn profile_edit(&mut self, id: &str, f: impl FnOnce(&mut Profile)) {
+        let current = self.d.current;
+        let i = if self.d.p().id == id {
+            Some(current)
+        } else {
+            self.d.profiles.iter().position(|p| p.id == id)
+        };
+        if let Some(i) = i {
+            f(&mut self.d.profiles[i]);
+            self.notice = "Изменено на панели".into();
+            self.mark();
+            self.sync()
+        }
+    }
     fn mark(&mut self) {
         self.dirty = true;
         self.changed = Instant::now();
@@ -347,6 +363,21 @@ impl Desk {
                 Event::ReplyMode(b) => {
                     self.d.settings.send = b;
                     self.mark()
+                }
+                Event::Look(v) => {
+                    let quick = &mut self.d.profiles[self.d.current].quick;
+                    v.put(&mut self.d.settings, quick);
+                    self.mark();
+                    self.sync()
+                }
+                Event::SaveButton(id, b, place) => {
+                    self.profile_edit(&id, |p| edit::save(p, &b, &place))
+                }
+                Event::TakeOff(id, button, place) => {
+                    self.profile_edit(&id, |p| edit::take_off(p, &button, &place))
+                }
+                Event::NameGroup(id, group, title) => {
+                    self.profile_edit(&id, |p| edit::name_group(p, &group, &title))
                 }
                 Event::Web(url, t) => {
                     self.web_wait = false;
@@ -991,6 +1022,53 @@ impl Desk {
             .collect()
     }
     fn layout(&mut self, ui: &mut Ui) {
+        titled(ui, "Размер и вид", |ui| {
+            let mut v = View::of(&self.d.settings, &self.d.p().quick);
+            for (k, name) in layout::KNOBS {
+                let (lo, hi, step) = k.range();
+                let unit = match k {
+                    Knob::Scale | Knob::Text | Knob::Opacity => " %",
+                    _ => "",
+                };
+                let name = match k {
+                    Knob::Width => "Ширина панели",
+                    Knob::Button => "Высота кнопок",
+                    Knob::Text => "Размер текста",
+                    Knob::Opacity => "Непрозрачность",
+                    _ => name,
+                };
+                let mut n = v.get(k);
+                kit::slide(ui, name, unit, &mut n, lo..=hi);
+                if n != v.get(k) {
+                    v.set(k, lo + (n - lo + step / 2) / step * step)
+                }
+            }
+            kit::switch(ui, &mut v.look.timer, "Таймер в шапке", "");
+            kit::switch(
+                ui,
+                &mut v.look.preview,
+                "Предпросмотр при наведении",
+                "Текст, режим отправки и связанные действия",
+            );
+            kit::switch(ui, &mut v.look.commands, "Вкладка «Команды»", "");
+            kit::switch(ui, &mut v.look.punish, "Вкладка «Санкции»", "");
+            let quick = &mut self.d.profiles[self.d.current].quick;
+            v.put(&mut self.d.settings, quick);
+            if primary(ui, "Править в игре") {
+                self.sync();
+                self.req(Request::Arrange);
+                self.notice = "Переключись в GTA V: панель открыта для правки".into()
+            }
+        });
+        let auto = &mut self.d.settings.auto_report;
+        card(ui, |ui| {
+            kit::switch(
+                ui,
+                auto,
+                "Искать репорт автоматически",
+                "Опытная функция. Ищет жёлтую кнопку «Закрыть обращение» без Ctrl+Alt+F8",
+            );
+        });
         let p = self.d.pm();
         card(ui, |ui| {
             kit::choice(
@@ -1005,8 +1083,6 @@ impl Desk {
                     ("panel", "С панелью"),
                 ],
             );
-            kit::slide(ui, "Колонок", "", &mut p.quick.columns, 1..=4);
-            kit::slide(ui, "Непрозрачность", " %", &mut p.quick.opacity, 30..=100);
         });
         let modes = ["Репорт", "Игровой чат", "Кольцо", "Группы"];
         kit::tabs(ui, &mut self.mode, &modes);
@@ -1288,7 +1364,6 @@ impl Desk {
                     }
                 }
             });
-            kit::slide(ui, "Масштаб панели", "", &mut s.scale, 0.8..=1.6);
             kit::switch(ui, &mut s.hud, "Счётчик и таймер поверх игры", "");
             kit::slide(ui, "Дневная цель", "", &mut s.goal, 1..=1000);
         });

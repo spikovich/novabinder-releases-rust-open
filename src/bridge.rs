@@ -1,4 +1,4 @@
-use crate::{engine::*, model::*};
+use crate::{edit::Place, engine::*, layout::View, model::*};
 use std::sync::{Arc, Mutex};
 pub enum Event {
     Dock(i32, i32),
@@ -14,6 +14,11 @@ pub enum Event {
     ReplyMode(bool),
     Count(i64),
     Web(String, Result<String, String>),
+    /// Changes made on the panel. Edits carry the ID of the profile they belong to.
+    Look(Box<View>),
+    SaveButton(String, Box<Button>, Place),
+    TakeOff(String, String, Place),
+    NameGroup(String, String, String),
 }
 pub enum Request {
     Run(String, Vec<Op>, bool),
@@ -24,6 +29,8 @@ pub enum Request {
     Queue(Vec<String>),
     Pause,
     ResetPos,
+    /// Open the panel in the game ready for editing.
+    Arrange,
     Refresh,
 }
 pub type Link = Arc<Mutex<Bus>>;
@@ -114,6 +121,17 @@ impl Timer {
         (format!("{}  {:02}:{:02}", c.label, s / 60, s % 60), fire)
     }
 }
+/// Keys that cannot be reassigned.
+pub const SERVICE: [(&str, &str, &str); 8] = [
+    ("bind", "Метка репорта", "Ctrl+Alt+F8"),
+    ("force", "Привязка окна", "Ctrl+Alt+F6"),
+    ("num", "Номер под мышью", "Ctrl+Alt+M"),
+    ("tab", "Метка вкладки", "Ctrl+Alt+F5"),
+    ("ocr", "Считать ID", "Ctrl+Alt+I"),
+    ("find", "Поиск", "Ctrl+Alt+Q"),
+    ("manual", "Показ по профилю", "Ctrl+Alt+F7"),
+    ("escape", "Escape", "Escape"),
+];
 /// Trigger only on the main key's down edge. Releasing Ctrl/Alt before F6
 /// must not turn a manual attachment into a second, plain F6 (disable).
 pub fn hotkey_pressed(keys: &[u16], was_down: &mut bool, down: impl Fn(u16) -> bool) -> bool {
