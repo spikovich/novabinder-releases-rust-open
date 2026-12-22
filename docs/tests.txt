@@ -1,9 +1,10 @@
-running 48 tests
+running 52 tests
 test action_doesnt_close ... ok
 test all_commands ... ok
 test archive ... ok
 test automatic_reply_checks ... ok
 test background ... ok
+test background_does_not_open_panel ... ok
 test bad_data ... ok
 test catalog ... ok
 test chain ... ok
@@ -13,6 +14,7 @@ test completion_stops_before_messages_and_arguments ... ok
 test completion_typo_and_selection ... ok
 test completions_follow_profile_without_duplicates ... ok
 test coords ... ok
+test draft_is_not_erased ... ok
 test existing_chat ... ok
 test export_goes_to_data_dir ... ok
 test extension_pack ... ok
@@ -20,9 +22,11 @@ test extras ... ok
 test fields ... ok
 test followup ... ok
 test gta_process_names ... ok
+test guards_are_on_for_old_settings ... ok
 test id_extraction ... ok
 test incomplete_command_is_only_a_draft ... ok
 test keys ... ok
+test kit_switch_and_chip_react_to_clicks ... ok
 test loss ... ok
 test manual_bind_does_not_disable_on_modifier_release ... ok
 test nb1 ... ok
@@ -38,13 +42,14 @@ test panel_stays_on_game_monitor ... ok
 test panel_uses_validated_id_placeholder ... ok
 test patches ... ok
 test pixel_diff ... ok
+test player_is_compared_before_enter_and_closing ... ok
 test profile_roundtrip ... ok
 test queue_check ... ok
 test recovery ... ok
 test removal ... ok
-test reply_without_auto_click_still_needs_report ... ok
+test reply_without_auto_click_is_still_checked ... ok
 test standard_groups_follow_replies ... ok
 test timer ... ok
 test unicode ... ok
 
-test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 52 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s

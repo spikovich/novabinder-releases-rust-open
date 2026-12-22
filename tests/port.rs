@@ -360,8 +360,24 @@ fn action_doesnt_close() {
 fn background() {
     let mut g = ready();
     g.hold = Some(650);
-    assert_eq!(g.sample(130, Signal::Background), State::Hidden);
+    // A short loss of focus keeps the report but asks to confirm it again.
+    assert_eq!(g.sample(130, Signal::Background), State::Checking);
+    assert_eq!(g.sample(1000, Signal::Background), State::Checking);
+    assert_eq!(g.sample(1100, Signal::Match), State::Ready);
+    // Absences are not summed up.
+    assert_eq!(g.sample(1200, Signal::Background), State::Checking);
+    assert_eq!(g.sample(2699, Signal::Background), State::Checking);
+    assert_eq!(g.sample(2700, Signal::Background), State::Hidden);
+    assert_eq!(g.sample(2800, Signal::Match), State::Hidden);
+    assert_eq!(g.sample(2900, Signal::Match), State::Ready);
     assert_eq!(g.hold, Some(650))
+}
+#[test]
+fn background_does_not_open_panel() {
+    let mut g = Gate::default();
+    assert_eq!(g.sample(0, Signal::Match), State::Hidden);
+    assert_eq!(g.sample(120, Signal::Background), State::Hidden);
+    assert_eq!(g.sample(240, Signal::Match), State::Hidden);
 }
 #[test]
 fn patches() {
@@ -655,9 +671,9 @@ fn export_goes_to_data_dir() {
     fs::remove_dir_all(&dir).unwrap();
 }
 #[test]
-fn reply_without_auto_click_still_needs_report() {
-    // Check stays in the plan without auto_click: the runner uses it to demand a
-    // confirmed report, even though there is no baseline to compare.
+fn reply_without_auto_click_is_still_checked() {
+    // The runner uses Check to demand a confirmed report, and Before gives it a picture
+    // of the field to compare with, so an unconfirmed paste is never sent.
     let p = Profile::standard();
     let s = Settings {
         send: true,
@@ -665,5 +681,73 @@ fn reply_without_auto_click_still_needs_report() {
         ..Default::default()
     };
     let a = plan(&p.buttons[0], &p, &s, "").unwrap();
-    assert!(a.contains(&Op::Check) && !a.contains(&Op::Before));
+    let at = |op: Op| a.iter().position(|x| *x == op).unwrap();
+    assert!(!a.iter().any(|x| matches!(x, Op::Click(_))));
+    assert!(at(Op::Draft) < at(Op::Before) && at(Op::Before) < at(Op::Check));
+    assert!(at(Op::Check) < at(Op::Enter));
+    assert_eq!(a.iter().filter(|x| **x == Op::Enter).count(), 1);
+}
+fn with_header() -> Profile {
+    let mut p = Profile::standard();
+    let header = p.points.get_mut("header").unwrap();
+    header.ready = true;
+    header.source = "manual".into();
+    p
+}
+#[test]
+fn draft_is_not_erased() {
+    let mut p = Profile::standard();
+    let b = p.buttons[0].clone();
+    let select = Op::Key("Ctrl+A".into());
+    let mut s = Settings {
+        auto_click: true,
+        ..Default::default()
+    };
+    // Even without Enter: clearing the field would lose the text.
+    let a = plan(&b, &p, &s, "").unwrap();
+    assert!(a.contains(&Op::Draft) && !a.contains(&select));
+    s.keep_draft = false;
+    let a = plan(&b, &p, &s, "").unwrap();
+    assert!(!a.contains(&Op::Draft) && a.contains(&select));
+    // Nothing is erased or sent, so the text may be added to the draft.
+    s.keep_draft = true;
+    p.behavior.clear_field = false;
+    let a = plan(&b, &p, &s, "").unwrap();
+    assert!(!a.contains(&Op::Draft) && !a.contains(&select));
+    s.send = true;
+    assert!(plan(&b, &p, &s, "").unwrap().contains(&Op::Draft));
+}
+#[test]
+fn player_is_compared_before_enter_and_closing() {
+    let mut p = with_header();
+    let mut b = p.buttons[0].clone();
+    b.send = true;
+    b.after = vec![p.get("act_close").unwrap().clone()];
+    let mut s = Settings {
+        send: true,
+        auto_click: true,
+        ..Default::default()
+    };
+    let a = plan(&b, &p, &s, "").unwrap();
+    assert_eq!(a[0], Op::Who);
+    assert_eq!(a.iter().filter(|x| **x == Op::Who).count(), 1);
+    let enter = a.iter().position(|x| *x == Op::Enter).unwrap();
+    assert_eq!(a[enter - 1], Op::Same);
+    let close = Op::Click("menu_close".into());
+    let close = a.iter().position(|x| *x == close).unwrap();
+    assert!(close > enter && a[close - 1] == Op::Same);
+    // A lone click happens at once, there is nothing to compare with.
+    let alone = plan(p.get("act_close").unwrap(), &p, &s, "").unwrap();
+    assert_eq!(alone, vec![Op::Click("menu_close".into())]);
+    s.check_id = false;
+    assert!(!plan(&b, &p, &s, "").unwrap().contains(&Op::Same));
+    // An automatic header point is never usable.
+    s.check_id = true;
+    p.points.get_mut("header").unwrap().source = "auto".into();
+    assert!(!plan(&b, &p, &s, "").unwrap().contains(&Op::Who));
+}
+#[test]
+fn guards_are_on_for_old_settings() {
+    let s: Settings = serde_json::from_str(r#"{"send":true}"#).unwrap();
+    assert!(s.keep_draft && s.check_id);
 }

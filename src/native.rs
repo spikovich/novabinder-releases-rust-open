@@ -517,6 +517,9 @@ unsafe fn read_id(t: &Target, p: &Profile, mouse: bool) -> Result<String, String
 }
 unsafe fn field(t: &Target, p: &Profile) -> Result<Vec<u32>, String> {
     let point = locate(t, p, "reply_field")?;
+    if GetAncestor(WindowFromPoint(point), GA_ROOT) != t.window {
+        return Err("Поле ответа перекрыто другим окном".into());
+    }
     let left = (t.w as f32 * 0.15) as i32;
     let right = (t.w as f32 * 0.30) as i32;
     let origin = absolute(t.window, 0, 0);
@@ -589,7 +592,15 @@ struct Task {
     /// Click in progress: target point and whether the button is already down.
     /// Clicks advance one stage per timer tick instead of sleeping in the window thread.
     press: Option<(POINT, bool)>,
+    /// Draft check: the field's text is selected / clipboard number before Ctrl+C and
+    /// how long to wait for a copy.
+    selected: bool,
+    probe: Option<(u32, u64)>,
+    /// Player ID read when the action started and failed attempts in a row.
+    who: Option<String>,
+    tries: u8,
 }
+const DRAFT: &str = "В поле уже есть текст. Ответ не вставлен.";
 impl Drop for Task {
     fn drop(&mut self) {
         // A task stopped mid-click must not leave the left button held down.
@@ -602,6 +613,14 @@ impl Task {
     fn release(&mut self) {
         if matches!(self.press.take(), Some((_, true))) {
             unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) }
+        }
+    }
+    /// Ends the task at any stage. A draft must not stay selected, otherwise the next key
+    /// typed by the user would replace it.
+    unsafe fn finish(&mut self, t: Option<&Target>) {
+        self.release();
+        if std::mem::take(&mut self.selected) && t.is_some_and(|t| t.active()) {
+            let _ = combo("End");
         }
     }
     unsafe fn new(
@@ -633,6 +652,10 @@ impl Task {
             focus_until: None,
             chat_after: None,
             press: None,
+            selected: false,
+            probe: None,
+            who: None,
+            tries: 0,
         }
     }
     unsafe fn run(
@@ -729,6 +752,13 @@ impl Task {
                 if x.trim().is_empty() || x.len() > 8192 || x.chars().any(char::is_control) {
                     return Err("Пустой или некорректный текст".into());
                 }
+                // The game may answer Ctrl+C later than the check waited for it.
+                if let Some((number, _)) = self.probe.take() {
+                    if number != GetClipboardSequenceNumber() {
+                        self.selected = true;
+                        return Err(DRAFT.into());
+                    }
+                }
                 self.limit = (x.chars().count() * 2).clamp(16, 80);
                 if typing {
                     self.remaining = x.encode_utf16().collect()
@@ -740,6 +770,53 @@ impl Task {
                     if !paste() {
                         return Err("Windows не приняла Ctrl+V".into());
                     }
+                }
+            }
+            // Copying an empty field leaves the clipboard alone, so its number tells whether
+            // there is a draft. No screen thresholds or field borders are involved.
+            Op::Draft => match self.probe {
+                None if !self.selected => {
+                    combo("Ctrl+A")?;
+                    self.selected = true;
+                    self.ops.push_front(op);
+                    self.due = now + 30;
+                }
+                None => {
+                    let number = GetClipboardSequenceNumber();
+                    combo("Ctrl+C")?;
+                    self.probe = Some((number, now + 200));
+                    self.ops.push_front(op);
+                    self.due = now + 25;
+                }
+                Some((number, _)) if number != GetClipboardSequenceNumber() => {
+                    return Err(DRAFT.into())
+                }
+                Some((_, until)) if now < until => {
+                    self.ops.push_front(op);
+                    self.due = now + 25;
+                }
+                Some(_) => self.selected = false,
+            },
+            Op::Who | Op::Same => {
+                let read = read_id(t, p, false);
+                match read {
+                    Ok(id) if op == Op::Who => {
+                        self.who = Some(id);
+                        self.tries = 0;
+                    }
+                    Ok(id) if self.who.as_ref() == Some(&id) => self.tries = 0,
+                    // One bad frame must not cancel the reply.
+                    _ if self.tries < 2 => {
+                        self.tries += 1;
+                        self.ops.push_front(op);
+                        self.due = now + 75;
+                    }
+                    Ok(_) => {
+                        return Err(
+                            "Открыт другой игрок. Действие остановлено, проверь поле.".into()
+                        )
+                    }
+                    Err(e) => return Err(format!("ID игрока не сверен: {e}")),
                 }
             }
             Op::Before => {
@@ -754,7 +831,7 @@ impl Task {
                             return Err(if op == Op::Sent {
                                 "Исчезновение текста не подтверждено. Проверь репорт."
                             } else {
-                                "Вставка не подтверждена. Enter отменён."
+                                "Вставка не подтверждена, Enter отменён. Проверь точку «Поле ответа»."
                             }
                             .into());
                         }
@@ -850,6 +927,8 @@ struct Panel {
     tiles: Vec<(i32, i32, i32, i32, String)>,
     notice: String,
     until: u64,
+    /// The notice is about the open report and goes away together with it.
+    hint: bool,
     session: Instant,
     next: u64,
     seconds: u64,
@@ -871,8 +950,17 @@ impl Panel {
         self.ctx.request_repaint();
     }
     fn flash(&mut self, s: &str) {
+        self.notify(s, false)
+    }
+    fn notify(&mut self, s: &str, hint: bool) {
+        let now = self.now();
+        self.hint = hint;
+        // Repeated clicks do not keep the same notice on screen.
+        if self.until > now && self.notice == s {
+            return;
+        }
         self.notice = s.into();
-        self.until = self.now() + 2200;
+        self.until = now + 2200;
         self.dirty = true
     }
     fn refresh(&mut self) {
@@ -945,7 +1033,7 @@ impl Panel {
             return;
         };
         if self.gate.state == State::Checking && matches!(b.kind.as_str(), "reply" | "click") {
-            self.flash("Проверяю репорт");
+            self.notify("Проверяю репорт", true);
             return;
         }
         if !t.active() {
@@ -996,7 +1084,7 @@ impl Panel {
         self.id_to(String::new());
         match read_id(&t, &self.p, false) {
             Ok(id) => {
-                self.flash(&format!("Проверь ID  {id}"));
+                self.notify(&format!("Проверь ID  {id}"), true);
                 self.id_to(id)
             }
             Err(x) => self.flash(&x),
@@ -1006,7 +1094,7 @@ impl Panel {
         self.end_completion();
         self.prompt = None;
         if let Some(mut t) = self.task.take() {
-            t.release();
+            t.finish(self.target.as_ref());
             if t.focus_until.is_none()
                 && self.p.behavior.return_cursor
                 && self.target.is_some_and(|t| t.active())
@@ -1318,7 +1406,7 @@ impl Panel {
             return;
         }
         let mut x = self.task.take().unwrap();
-        x.release();
+        x.finish(Some(&t));
         if x.focus_until.is_none() && self.p.behavior.return_cursor && t.active() {
             SetCursorPos(x.start.x, x.start.y);
         }
@@ -1341,7 +1429,8 @@ impl Panel {
                 self.pause = true
             }
         }
-        self.flash(&msg);
+        // The reason of a failure stays even if the report is already closed.
+        self.notify(&msg, ok && x.reply);
         emit(&self.bus, Event::Done(msg, ok, x.count));
         self.ctx.request_repaint();
     }
@@ -1381,12 +1470,12 @@ impl Panel {
         if let Some((x, y)) = self.origin.take() {
             SetWindowPos(
                 self.h,
-                HWND_TOPMOST,
+                null_mut(),
                 x,
                 y,
                 0,
                 0,
-                SWP_NOACTIVATE | SWP_NOSIZE,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
             );
         }
         self.ring = false;
@@ -1434,7 +1523,8 @@ impl Panel {
             self.stop()
         }
         self.progress(now);
-        if now >= self.next {
+        let sample = now >= self.next;
+        if sample {
             self.next = now + 120;
             let mut status = self.search.status();
             let before = self.gate.state;
@@ -1478,6 +1568,9 @@ impl Panel {
                 self.dirty = true;
                 if state == State::Hidden {
                     self.id_to(String::new());
+                    if self.hint {
+                        self.until = 0
+                    }
                 }
                 if before == State::Hidden && state == State::Ready {
                     self.tab = 0;
@@ -1563,12 +1656,37 @@ impl Panel {
                 ShowWindow(self.h, SW_HIDE);
             }
         }
+        if sample && mode != 0 && !self.above_game() {
+            self.dirty = true
+        }
         if mode != 0 && self.dirty {
             if !self.ring {
                 self.fit_panel();
             }
             self.draw(mode);
             self.dirty = false;
+        }
+        true
+    }
+    /// Overlays of other programs, such as Discord or NVIDIA, may stay above the panel.
+    /// It has to be raised only when hidden or covered by the game itself.
+    unsafe fn above_game(&self) -> bool {
+        if IsWindowVisible(self.h) == 0
+            || GetWindowLongPtrW(self.h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
+        {
+            return false;
+        }
+        let Some(t) = &self.target else { return true };
+        let mut w = self.h;
+        // The order may change during the walk, so its length is limited.
+        for _ in 0..256 {
+            w = GetWindow(w, GW_HWNDPREV);
+            if w.is_null() {
+                return true;
+            }
+            if w == t.window {
+                return false;
+            }
         }
         true
     }
@@ -1601,12 +1719,12 @@ impl Panel {
         if (x, y) != (current.left, current.top)
             && SetWindowPos(
                 self.h,
-                HWND_TOPMOST,
+                null_mut(),
                 x,
                 y,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
             ) == 0
         {
             return;
@@ -1977,6 +2095,7 @@ impl Panel {
             (self.p.quick.opacity.clamp(30, 100) * 255 / 100) as u8,
             LWA_ALPHA,
         );
+        let order = if self.above_game() { SWP_NOZORDER } else { 0 };
         SetWindowPos(
             self.h,
             HWND_TOPMOST,
@@ -1984,7 +2103,7 @@ impl Panel {
             0,
             w,
             h,
-            SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW | order,
         );
         InvalidateRect(self.h, null(), 0);
         UpdateWindow(self.h);
@@ -2083,6 +2202,7 @@ pub unsafe fn run(bus: Link, ctx: egui::Context) {
         tiles: vec![],
         notice: String::new(),
         until: 0,
+        hint: false,
         session: Instant::now(),
         next: 0,
         seconds: 1000,

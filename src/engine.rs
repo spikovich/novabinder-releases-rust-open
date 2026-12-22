@@ -11,6 +11,18 @@ pub enum Op {
     Sent,
     Enter,
     Pixel(String, String, u64),
+    /// Stop if the reply field already holds text typed by the user.
+    Draft,
+    /// Remember the player ID from the report header.
+    Who,
+    /// Stop if the header now shows another player.
+    Same,
+}
+/// The header point has no automatic position: it works only after the user captured it.
+pub fn header_ready(p: &Profile) -> bool {
+    p.points
+        .get("header")
+        .is_some_and(|x| x.ready && !(p.behavior.auto_points && x.source == "auto"))
 }
 pub fn render(s: &str, p: &Profile, id: &str) -> String {
     let now = chrono::Local::now();
@@ -130,12 +142,20 @@ pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, 
         let send = s.send && b.send;
         match b.kind.as_str() {
             "reply" => {
+                let verify = send && s.check_id && header_ready(p);
+                if verify && !a.contains(&Op::Who) {
+                    a.push(Op::Who)
+                }
                 if s.auto_click {
                     a.push(Op::Click("reply_field".into()));
-                    if p.behavior.clear_field {
-                        a.push(Op::Key("Ctrl+A".into()));
-                        a.push(Op::Wait(30))
-                    }
+                }
+                let clear = s.auto_click && p.behavior.clear_field;
+                if s.keep_draft && (send || clear) {
+                    // Either the draft would be erased or it would be sent along with the reply.
+                    a.push(Op::Draft)
+                } else if clear {
+                    a.push(Op::Key("Ctrl+A".into()));
+                    a.push(Op::Wait(30))
                 }
                 let prefix = if p.behavior.prefix_all {
                     &p.behavior.reply_prefix
@@ -146,20 +166,18 @@ pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, 
                 if txt.is_empty() {
                     return Err("Нет текста ответа".into());
                 }
-                if send && s.auto_click {
+                if send {
                     a.push(Op::Before)
                 }
                 a.push(Op::Text(txt, p.behavior.paste_method == "typing"));
                 a.push(Op::Wait(p.timing.after_paste_ms.min(3000)));
                 if send {
-                    // Without auto_click there is no baseline (no Op::Before), so Check
-                    // passes without comparing; the settings page warns about it. Check stays
-                    // in the plan: native::Task uses it to require a confirmed report.
-                    a.push(Op::Check);
-                    a.extend([Op::Wait(p.timing.before_send_ms.min(2000)), Op::Enter]);
-                    if s.auto_click {
-                        a.extend([Op::Wait(100), Op::Sent]);
+                    // native::Task also uses Check to require a confirmed report.
+                    a.extend([Op::Check, Op::Wait(p.timing.before_send_ms.min(2000))]);
+                    if verify {
+                        a.push(Op::Same)
                     }
+                    a.extend([Op::Enter, Op::Wait(100), Op::Sent]);
                 }
             }
             "command" | "punish" => {
@@ -175,7 +193,13 @@ pub fn plan(b: &Button, p: &Profile, s: &Settings, id: &str) -> Result<Vec<Op>, 
                 }
             }
             "chat" => a.extend(chat(&render(&b.text, p, id), s, p, send)),
-            "click" => a.push(Op::Click(b.point.clone())),
+            "click" => {
+                // "Закрыть" after a reply must not close a report opened in the meantime.
+                if b.point.starts_with("menu_") && a.contains(&Op::Who) {
+                    a.push(Op::Same)
+                }
+                a.push(Op::Click(b.point.clone()))
+            }
             "steps" => a.extend(steps(&b.steps, p, id)?),
             _ => return Err("Вид действия не поддерживается".into()),
         }
@@ -226,6 +250,9 @@ pub const H: usize = 18;
 pub const N: usize = W * H;
 pub const PAGE: usize = 8;
 pub const HOLD: u64 = 480;
+/// A Windows notification may take the focus for a moment. The report is forgotten only
+/// after a longer absence; the panel itself is hidden right away.
+pub const AWAY: u64 = 1500;
 pub type Patch = [u32; N];
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -239,6 +266,7 @@ pub struct Gate {
     pub hold: Option<u64>,
     pub state: State,
     miss: Option<u64>,
+    away: Option<u64>,
     hits: u8,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -250,11 +278,18 @@ pub enum Signal {
 }
 impl Gate {
     pub fn sample(&mut self, now: u64, s: Signal) -> State {
+        if s != Signal::Background {
+            self.away = None
+        }
         match s {
             Signal::Background => {
-                *self = Self {
-                    hold: self.hold,
-                    ..Default::default()
+                self.miss = None;
+                self.hits = 0;
+                let since = *self.away.get_or_insert(now);
+                if now.saturating_sub(since) >= AWAY {
+                    self.state = State::Hidden
+                } else if self.state != State::Hidden {
+                    self.state = State::Checking
                 }
             }
             Signal::Busy => {

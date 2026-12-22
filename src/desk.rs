@@ -156,7 +156,6 @@ fn point(ui: &mut Ui, key: &mut String, items: &[(String, String)]) {
         .collect();
     pick(ui, key, &refs)
 }
-const NO_CHECK: &str = "Без клика в поле проверка вставки выключена: Enter уйдёт без проверки, что текст попал в поле ответа.";
 fn section(b: &Button) -> usize {
     match b.kind.as_str() {
         "reply" => 1,
@@ -616,9 +615,6 @@ impl Desk {
                 "Ставить курсор в поле ответа",
                 "Клик по точке со страницы «Координаты»",
             );
-            if s.send && !s.auto_click {
-                kit::warn(ui, NO_CHECK);
-            }
         });
         ui.columns(4, |c| {
             for i in 0..4 {
@@ -1149,6 +1145,7 @@ impl Desk {
         }
     }
     fn work(&mut self, ui: &mut Ui) {
+        let header = engine::header_ready(self.d.p());
         let s = &mut self.d.settings;
         titled(ui, "Отправка", |ui| {
             kit::switch(ui, &mut s.enabled, "Биндер включён", "");
@@ -1159,8 +1156,23 @@ impl Desk {
                 "После перезапуска программы выключается",
             );
             kit::switch(ui, &mut s.auto_click, "Кликать в поле ответа", "");
-            if s.send && !s.auto_click {
-                kit::warn(ui, NO_CHECK);
+            kit::switch(
+                ui,
+                &mut s.keep_draft,
+                "Не трогать набранный текст",
+                "Если в поле ответа уже есть текст, вставка отменяется",
+            );
+            kit::switch(
+                ui,
+                &mut s.check_id,
+                "Сверять ID игрока перед Enter",
+                "Если открыт другой игрок, ответ не отправляется",
+            );
+            if s.send && s.check_id && !header {
+                kit::warn(
+                    ui,
+                    "ID не сверяется: сними точку «Заголовок с ID» на странице «Координаты».",
+                );
             }
             kit::switch(ui, &mut s.confirm, "Подтверждать команды", "");
             kit::slide(ui, "Удержание панели", " мс", &mut s.hold, 0..=1800);
@@ -1191,7 +1203,12 @@ impl Desk {
                 "Добавлять префикс ко всем ответам",
                 "",
             );
-            kit::switch(ui, &mut b.clear_field, "Очищать поле после клика", "");
+            kit::switch(
+                ui,
+                &mut b.clear_field,
+                "Очищать поле после клика",
+                "Для ответов действует, если набранный текст не защищён",
+            );
             kit::switch(ui, &mut b.return_cursor, "Возвращать курсор", "");
             kit::switch(
                 ui,

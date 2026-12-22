@@ -243,7 +243,7 @@ impl Profile {
 }
 record!(Settings{theme:usize=0,send:bool=false,auto_click:bool=false,chat_key:String="T".into(),chat_ms:u64=200,hold:u64=480,enabled:bool=true,panel_x:i32=18,panel_y:i32=85,
  minutes:u64=5,label:String="Таймер".into(),stopwatch:bool=false,repeat:bool=false,sound:bool=true,issue_ms:u64=1500,login:Vec<Step> =vec![],after_login:String="".into(),
- hud:bool=true,scale:f32=1.0,goal:u32=100,confirm:bool=true,autocomplete:bool=true});
+ hud:bool=true,scale:f32=1.0,goal:u32=100,confirm:bool=true,autocomplete:bool=true,keep_draft:bool=true,check_id:bool=true});
 record!(Note {
     title: String = "Новая заметка".into(),
     body: String = "".into(),
